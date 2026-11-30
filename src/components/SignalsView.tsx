@@ -1,5 +1,6 @@
-import React from 'react';
-import { Bell, BellRing, Check, Radio, ArrowUpRight } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { Bell, BellRing, Check, Radio, ArrowUpRight, TrendingUp } from 'lucide-react';
+import { computeSignalHistoricalRoi, filterAlertsByMinRoi } from '../ml/goalModel';
 import type { SignalAlert, UserPreferences } from '../types/analytics';
 import type { NotificationPermissionState } from '../services/notificationService';
 
@@ -28,6 +29,13 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
   onAcknowledgeAlert,
   onOpenMatch,
 }) => {
+  const visibleAlerts = useMemo(
+    () => filterAlertsByMinRoi(alerts, prefs.minRoiThreshold),
+    [alerts, prefs.minRoiThreshold]
+  );
+
+  const hiddenByRoiCount = Math.max(0, alerts.length - visibleAlerts.length);
+
   return (
     <div className="space-y-6">
       {/* Control strip */}
@@ -41,7 +49,7 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
               Алгоритм сравнивает расчётную вероятность тоталов больше (ТБ) с коэффициентами линии и
-              отправляет уведомление в фоне, когда перевес превышает заданный порог.
+              отправляет уведомление в фоне, когда перевес и исторический ROI превышают заданные пороги.
             </p>
           </div>
 
@@ -164,74 +172,128 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
 
       {/* Signals Table */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Лента выявленных сигналов ({alerts.length})
+            Лента выявленных сигналов ({visibleAlerts.length}
+            {hiddenByRoiCount > 0 ? ` из ${alerts.length}` : ''})
           </h3>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Фильтр: Value ≥ {prefs.valueThreshold.toFixed(1)}% · P ≥ {prefs.minConfidence}%
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Фильтр: Value ≥ {prefs.valueThreshold.toFixed(1)}% · P ≥ {prefs.minConfidence}% · ROI ≥{' '}
+            {prefs.minRoiThreshold >= 0 ? `+${prefs.minRoiThreshold}%` : `${prefs.minRoiThreshold}%`}
           </span>
         </div>
 
-        {alerts.length === 0 ? (
+        {visibleAlerts.length === 0 ? (
           <div className="p-8 text-center">
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Активных сигналов выше порога +{prefs.valueThreshold.toFixed(1)}% пока не зафиксировано.
+              {hiddenByRoiCount > 0
+                ? `Все сигналы (${hiddenByRoiCount}) скрыты фильтром исторического ROI ≥ ${prefs.minRoiThreshold}%.`
+                : `Активных сигналов выше порога +${prefs.valueThreshold.toFixed(1)}% пока не зафиксировано.`}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Снизьте порог Value Edge или запустите проверку лайв-матчей.
+              {hiddenByRoiCount > 0
+                ? 'Снизьте минимальный порог ROI на вкладке «Модель ML» или сбросьте его ниже.'
+                : 'Снизьте порог Value Edge или запустите проверку лайв-матчей.'}
             </p>
+            {hiddenByRoiCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ minRoiThreshold: 0 })}
+                className="mt-3 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Сбросить фильтр ROI до 0%
+              </button>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {alerts.map((alert) => (
-              <div
-                key={alert.id}
-                className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
-                  alert.acknowledged ? 'opacity-65' : ''
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    <span>{alert.matchLabel}</span>
-                    <span className="text-slate-400">·</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-mono">
-                      {alert.marketLabel}
-                    </span>
+            {visibleAlerts.map((alert) => {
+              const roiStats = computeSignalHistoricalRoi(alert);
+              const isPositiveRoi = roiStats.potentialRoi > 0;
+              return (
+                <div
+                  key={alert.id}
+                  className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                    alert.acknowledged ? 'opacity-65' : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      <span>{alert.matchLabel}</span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                        {alert.marketLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      Коэф. БК {alert.bookmakerOdds.toFixed(2)} · Вероятность модели{' '}
+                      {alert.modelProbability.toFixed(1)}% · Value{' '}
+                      {alert.valueEdge >= 0
+                        ? `+${alert.valueEdge.toFixed(1)}%`
+                        : `${alert.valueEdge.toFixed(1)}%`}{' '}
+                      ·{' '}
+                      {new Date(alert.createdAtIso).toLocaleTimeString('ru-RU', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                    Коэф. БК {alert.bookmakerOdds.toFixed(2)} · Вероятность модели{' '}
-                    {alert.modelProbability.toFixed(1)}% · Value +{alert.valueEdge.toFixed(1)}% ·{' '}
-                    {new Date(alert.createdAtIso).toLocaleTimeString('ru-RU', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </p>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenMatch(alert.matchId)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <span>Разбор матча</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
-                  {!alert.acknowledged && (
+                  <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <div
+                      className={`rounded-lg border px-3 py-1.5 text-right tabular-nums ${
+                        isPositiveRoi
+                          ? 'border-emerald-500/35 bg-emerald-500/10'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60'
+                      }`}
+                      title={`Историческая точность рынка ${roiStats.marketTierLabel}: ${roiStats.historicalWinRate}% (выборка n=${roiStats.sampleSize})`}
+                    >
+                      <div className="flex items-center justify-end gap-1 text-xs font-mono font-semibold">
+                        <TrendingUp
+                          className={`w-3.5 h-3.5 ${
+                            isPositiveRoi
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400'
+                          }`}
+                        />
+                        <span
+                          className={
+                            isPositiveRoi
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }
+                        >
+                          ROI {roiStats.potentialRoi >= 0 ? `+${roiStats.potentialRoi.toFixed(1)}%` : `${roiStats.potentialRoi.toFixed(1)}%`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {roiStats.marketTierLabel} · ист. {roiStats.historicalWinRate.toFixed(0)}%
+                      </div>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => onAcknowledgeAlert(alert.id)}
-                      aria-label={`Отметить сигнал ${alert.matchLabel} прочитанным`}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      onClick={() => onOpenMatch(alert.matchId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Прочитано</span>
+                      <span>Разбор матча</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                    {!alert.acknowledged && (
+                      <button
+                        type="button"
+                        onClick={() => onAcknowledgeAlert(alert.id)}
+                        aria-label={`Отметить сигнал ${alert.matchLabel} прочитанным`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Прочитано</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

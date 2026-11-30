@@ -4,7 +4,9 @@ import { parseFlashscoreFeed, parseFlashscoreStats } from './flashscore.ts';
 import { parseFonbetPayload } from './fonbet.ts';
 import { parseBetboomPayload } from './betboom.ts';
 import { parseOnexstavkaPayload } from './onexstavka.ts';
-import { areTeamsMatching, normalizeTeamName } from './aggregator.ts';
+import { areTeamsMatching, mergeExternalBookmakerEvents, normalizeTeamName } from './aggregator.ts';
+import type { FootballMatch } from '../../src/types/analytics.ts';
+import type { SourceConnectorStatus } from './types.ts';
 
 test('parseFlashscoreFeed parses league, live score, and scheduled matches', () => {
   const sampleFeed =
@@ -120,4 +122,107 @@ test('normalizeTeamName and areTeamsMatching match Russian Fonbet names with Eng
   assert.equal(normalizeTeamName('ФК Арсенал'), 'arsenal');
   assert.equal(areTeamsMatching('Бавария', 'Боруссия Д', 'Bayern Munich', 'Borussia Dortmund'), true);
   assert.equal(areTeamsMatching('Интер', 'Ювентус', 'Inter Milan', 'Juventus'), true);
+});
+
+test('mergeExternalBookmakerEvents enriches matching games with BetBoom/1xStavka quotes and sets source online', () => {
+  const baseMatches: FootballMatch[] = [
+    {
+      id: 'fonbet-1',
+      league: 'Англия · Премьер-лига',
+      kickoffTime: '22:00',
+      status: 'prematch',
+      weatherNote: 'Фонбет',
+      dataOrigin: 'Фонбет',
+      homeTeam: {
+        name: 'Арсенал',
+        shortName: 'АРС',
+        xgFor90: 2.0,
+        xgAgainst90: 0.9,
+        goalsFor90: 2.0,
+        goalsAgainst90: 0.9,
+        shotsOnTarget90: 5.5,
+        bigChances90: 2.5,
+        ppda: 8.5,
+        possessionAvg: 58,
+        over25Rate: 65,
+        formLast5: ['W', 'W', 'D', 'W', 'W'],
+      },
+      awayTeam: {
+        name: 'Челси',
+        shortName: 'ЧЕЛ',
+        xgFor90: 1.7,
+        xgAgainst90: 1.1,
+        goalsFor90: 1.7,
+        goalsAgainst90: 1.1,
+        shotsOnTarget90: 4.8,
+        bigChances90: 2.1,
+        ppda: 9.8,
+        possessionAvg: 55,
+        over25Rate: 60,
+        formLast5: ['W', 'D', 'W', 'L', 'W'],
+      },
+      live: {
+        minute: 0,
+        homeGoals: 0,
+        awayGoals: 0,
+        homeXG: 0,
+        awayXG: 0,
+        homeShotsOnTarget: 0,
+        awayShotsOnTarget: 0,
+        homeDangerousAttacks: 0,
+        awayDangerousAttacks: 0,
+        homeCorners: 0,
+        awayCorners: 0,
+        possessionHome: 53,
+        redCardsHome: 0,
+        redCardsAway: 0,
+      },
+      bookmakerLines: [{ line: 2.5, overOdds: 1.8, underOdds: 2.0 }],
+      bookmakerQuotes: [{ sourceId: 'fonbet', sourceName: 'Фонбет', line: 2.5, overOdds: 1.8, underOdds: 2.0 }],
+      trendHistory: [],
+    },
+  ];
+  const baseSources: SourceConnectorStatus[] = [
+    {
+      id: '1xstavka',
+      name: '1xСтавка',
+      role: 'Линия коэффициентов ТБ/ТМ',
+      status: 'blocked_waf',
+      httpStatus: 403,
+      latencyMs: 120,
+      eventsCount: 0,
+      lastSyncIso: '2026-11-30T11:00:00.000Z',
+      endpointHost: '1xstavka.ru',
+      note: 'blocked',
+    },
+  ];
+  const importedEvents = parseOnexstavkaPayload({
+    Value: [
+      {
+        I: 777,
+        L: 'Англия. Премьер-лига',
+        O1: 'Арсенал',
+        O2: 'Челси',
+        E: [
+          { G: 17, T: 9, P: 2.5, C: 1.86 },
+          { G: 17, T: 10, P: 2.5, C: 1.98 },
+        ],
+      },
+    ],
+  });
+
+  const merged = mergeExternalBookmakerEvents(baseMatches, baseSources, {
+    '1xstavka': {
+      events: importedEvents,
+      updatedAtIso: '2026-11-30T11:20:00.000Z',
+      endpointHost: 'browser-json',
+    },
+  });
+
+  assert.equal(merged.sources[0].status, 'online');
+  assert.equal(merged.sources[0].eventsCount, 1);
+  assert.equal(merged.matches[0].bookmakerQuotes?.length, 2);
+  assert.equal(merged.matches[0].bookmakerQuotes?.[1].sourceName, '1xСтавка');
+  assert.equal(merged.matches[0].bookmakerQuotes?.[1].overOdds, 1.86);
+  assert.ok(merged.matches[0].dataOrigin?.includes('1xСтавка'));
 });

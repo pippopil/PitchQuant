@@ -88,6 +88,7 @@ export const DEFAULT_PREFERENCES: Omit<UserPreferences, 'ownerId'> = {
   theme: 'dark',
   valueThreshold: 4.5,
   minConfidence: 58,
+  minRoiThreshold: 0,
   backgroundMonitor: true,
   pushEnabled: false,
 };
@@ -107,6 +108,7 @@ export async function ensureUserPreferences(
         theme: seedPrefs?.theme === 'light' ? 'light' : 'dark',
         valueThreshold: clampNum(seedPrefs?.valueThreshold ?? DEFAULT_PREFERENCES.valueThreshold, 0, 50),
         minConfidence: clampNum(seedPrefs?.minConfidence ?? DEFAULT_PREFERENCES.minConfidence, 30, 99),
+        minRoiThreshold: clampNum(seedPrefs?.minRoiThreshold ?? DEFAULT_PREFERENCES.minRoiThreshold, -50, 150),
         backgroundMonitor: seedPrefs?.backgroundMonitor ?? DEFAULT_PREFERENCES.backgroundMonitor,
         pushEnabled: seedPrefs?.pushEnabled ?? DEFAULT_PREFERENCES.pushEnabled,
         createdAt: serverTimestamp(),
@@ -130,6 +132,7 @@ export async function updateUserPreferencesInCloud(
       theme: prefs.theme === 'light' ? 'light' : 'dark',
       valueThreshold: clampNum(prefs.valueThreshold, 0, 50),
       minConfidence: clampNum(prefs.minConfidence, 30, 99),
+      minRoiThreshold: clampNum(prefs.minRoiThreshold, -50, 150),
       backgroundMonitor: Boolean(prefs.backgroundMonitor),
       pushEnabled: Boolean(prefs.pushEnabled),
       updatedAt: serverTimestamp(),
@@ -155,6 +158,10 @@ export function subscribeUserPreferences(
         theme: d.theme === 'light' ? 'light' : 'dark',
         valueThreshold: typeof d.valueThreshold === 'number' ? d.valueThreshold : DEFAULT_PREFERENCES.valueThreshold,
         minConfidence: typeof d.minConfidence === 'number' ? d.minConfidence : DEFAULT_PREFERENCES.minConfidence,
+        minRoiThreshold:
+          typeof d.minRoiThreshold === 'number'
+            ? clampNum(d.minRoiThreshold, -50, 150)
+            : DEFAULT_PREFERENCES.minRoiThreshold,
         backgroundMonitor: Boolean(d.backgroundMonitor),
         pushEnabled: Boolean(d.pushEnabled),
       });

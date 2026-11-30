@@ -25,6 +25,10 @@
           "type": "number",
           "description": "Minimum model probability percentage (e.g. 58) to trigger push alerts."
         },
+        "minRoiThreshold": {
+          "type": "number",
+          "description": "Minimum historical ROI percentage (e.g. 0) to filter value signals."
+        },
         "backgroundMonitor": {
           "type": "boolean",
           "description": "Whether background service worker polling for live signals is enabled."
@@ -49,6 +53,7 @@
         "theme",
         "valueThreshold",
         "minConfidence",
+        "minRoiThreshold",
         "backgroundMonitor",
         "pushEnabled",
         "createdAt",

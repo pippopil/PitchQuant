@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeMatch,
+  computeMarketHistoricalRoi,
   computePrematchLambdas,
+  computeSignalHistoricalRoi,
   dixonColesTau,
+  filterAlertsByMinRoi,
+  parseMarketLabel,
   poissonPMF,
   simulateMatchTick,
 } from './goalModel';
@@ -151,5 +155,48 @@ test('analyzeMatch prioritizes Over (ТБ) recommendation when playable Over lin
   assert.ok(analysis.topRecommendation !== null);
   assert.equal(analysis.topRecommendation?.marketType, 'over');
   assert.ok(analysis.topRecommendation?.label.startsWith('ТБ'));
+});
+
+test('computeMarketHistoricalRoi returns positive ROI for positive-EV Over 2.5 and negative ROI for overpriced line', () => {
+  const valueSpot = computeMarketHistoricalRoi({
+    side: 'over',
+    line: 2.5,
+    modelProbPct: 65,
+    bookmakerOdds: 1.85,
+    isLive: false,
+  });
+  assert.ok(valueSpot.potentialRoi > 15);
+  assert.ok(valueSpot.historicalWinRate > 60);
+  assert.equal(valueSpot.sampleSize, 1140);
+
+  const badSpot = computeMarketHistoricalRoi({
+    side: 'under',
+    line: 2.5,
+    modelProbPct: 40,
+    bookmakerOdds: 1.75,
+    isLive: true,
+  });
+  assert.ok(badSpot.potentialRoi < -15);
+
+  const analysis = analyzeMatch(samplePrematch);
+  assert.ok(typeof analysis.markets[1].overPotentialRoi === 'number');
+  assert.ok(typeof analysis.topRecommendation?.potentialRoi === 'number');
+});
+
+test('parseMarketLabel, computeSignalHistoricalRoi, and filterAlertsByMinRoi filter signals accurately', () => {
+  assert.deepEqual(parseMarketLabel('ТБ 3.5'), { side: 'over', line: 3.5 });
+  assert.deepEqual(parseMarketLabel('ТМ 2.5'), { side: 'under', line: 2.5 });
+
+  const highRoiSignal = { id: 'a1', marketLabel: 'ТБ 2.5', modelProbability: 66, bookmakerOdds: 1.9 };
+  const lowRoiSignal = { id: 'a2', marketLabel: 'ТМ 2.5', modelProbability: 52, bookmakerOdds: 1.7 };
+
+  const highStats = computeSignalHistoricalRoi(highRoiSignal);
+  const lowStats = computeSignalHistoricalRoi(lowRoiSignal);
+  assert.ok(highStats.potentialRoi > 15);
+  assert.ok(lowStats.potentialRoi < 0);
+
+  const filtered = filterAlertsByMinRoi([highRoiSignal, lowRoiSignal], 10);
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, 'a1');
 });
 

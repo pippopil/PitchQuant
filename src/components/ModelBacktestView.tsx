@@ -1,7 +1,18 @@
 import React from 'react';
+import { SlidersHorizontal } from 'lucide-react';
 import { MODEL_BACKTEST_METRICS } from '../data/matchesData';
 
-export const ModelBacktestView: React.FC = () => {
+interface ModelBacktestViewProps {
+  minRoiThreshold: number;
+  onChangeMinRoi: (nextRoi: number) => void;
+}
+
+const ROI_PRESETS = [0, 5, 10, 15, 20];
+
+export const ModelBacktestView: React.FC<ModelBacktestViewProps> = ({
+  minRoiThreshold,
+  onChangeMinRoi,
+}) => {
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5">
@@ -38,6 +49,77 @@ export const ModelBacktestView: React.FC = () => {
             <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {MODEL_BACKTEST_METRICS.hitRateOver25}% / {MODEL_BACKTEST_METRICS.hitRateUnder25}%
             </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Strategy Filter: Minimum Historical ROI Slider */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-emerald-500 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Фильтр сигналов по минимальному историческому ROI
+              </h3>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+              Отсеивает сигналы на вкладке «Сигналы Value» и в фоновом сканере, если ожидаемая
+              историческая доходность стратегии для данного рынка ниже заданного порога.
+            </p>
+          </div>
+
+          <div className="text-right shrink-0">
+            <span className="text-xs text-slate-500 dark:text-slate-400 block">
+              Активный порог
+            </span>
+            <span className="text-xl font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              {minRoiThreshold >= 0 ? `+${minRoiThreshold}%` : `${minRoiThreshold}%`}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <div className="flex items-center gap-4">
+            <label htmlFor="min-roi-slider" className="sr-only">
+              Минимальный исторический ROI (%)
+            </label>
+            <input
+              id="min-roi-slider"
+              type="range"
+              min={-5}
+              max={40}
+              step={1}
+              value={minRoiThreshold}
+              onChange={(e) => onChangeMinRoi(Number(e.target.value))}
+              className="w-full accent-emerald-500 cursor-pointer"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-3 font-mono tabular-nums">
+              <span>-5%</span>
+              <span>0%</span>
+              <span>+15%</span>
+              <span>+40%</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ROI_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onChangeMinRoi(preset)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                    minRoiThreshold === preset
+                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {preset >= 0 ? `+${preset}%` : `${preset}%`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>

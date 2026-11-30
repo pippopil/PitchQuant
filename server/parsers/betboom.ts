@@ -124,7 +124,7 @@ export async function fetchBetboomEvents(): Promise<ParserFetchResult> {
           endpointHost: host,
           note:
             resp.status === 401 || resp.status === 403
-              ? `Ограничение WAF/региона (HTTP ${resp.status}). Задайте BETBOOM_FEED_URL через прокси.`
+              ? `Региональное ограничение BetBoom (HTTP ${resp.status}). Не влияет на расчёт ТБ; линию можно загрузить во вкладке «Источники».`
               : `Ответ HTTP ${resp.status} (не JSON)`,
         },
         events: [],
@@ -161,7 +161,7 @@ export async function fetchBetboomEvents(): Promise<ParserFetchResult> {
         eventsCount: 0,
         lastSyncIso: new Date().toISOString(),
         endpointHost: host,
-        note: 'Доступ ограничен политикой домена BetBoom; для прямого парсинга требуется RU-прокси.',
+        note: 'Домен BetBoom ограничен для облачных IP. Прогнозы ТБ работают через Фонбет и Flashscore; BetBoom можно подключить через импорт JSON или RU-релей.',
       },
       events: [],
     };

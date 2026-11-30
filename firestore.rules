@@ -39,11 +39,11 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserPreferences(data, userId) {
       return data.keys().hasAll([
-          'ownerId', 'theme', 'valueThreshold', 'minConfidence',
+          'ownerId', 'theme', 'valueThreshold', 'minConfidence', 'minRoiThreshold',
           'backgroundMonitor', 'pushEnabled', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'theme', 'valueThreshold', 'minConfidence',
+          'ownerId', 'theme', 'valueThreshold', 'minConfidence', 'minRoiThreshold',
           'backgroundMonitor', 'pushEnabled', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
@@ -57,6 +57,9 @@ service cloud.firestore {
         && data.minConfidence is number
         && data.minConfidence >= 30
         && data.minConfidence <= 99
+        && data.minRoiThreshold is number
+        && data.minRoiThreshold >= -50
+        && data.minRoiThreshold <= 150
         && data.backgroundMonitor is bool
         && data.pushEnabled is bool
         && data.createdAt is timestamp
@@ -173,7 +176,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'theme', 'valueThreshold', 'minConfidence',
+          'theme', 'valueThreshold', 'minConfidence', 'minRoiThreshold',
           'backgroundMonitor', 'pushEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);

@@ -115,7 +115,7 @@ export async function fetchOnexstavkaEvents(): Promise<ParserFetchResult> {
           endpointHost: host,
           note:
             resp.status === 403 || resp.status === 203
-              ? `Защита Cloudflare (HTTP ${resp.status}). Задайте ONEXSTAVKA_FEED_URL через прокси.`
+              ? `Облачный сервер ограничен Cloudflare (HTTP ${resp.status}). Прогнозы ТБ работают через Фонбет и Flashscore; 1xСтавка подключается через импорт JSON из браузера или RU-релей.`
               : `Ответ HTTP ${resp.status}`,
         },
         events: [],
@@ -140,7 +140,7 @@ export async function fetchOnexstavkaEvents(): Promise<ParserFetchResult> {
       },
       events,
     };
-  } catch (err) {
+  } catch {
     return {
       status: {
         id: '1xstavka',
@@ -152,7 +152,7 @@ export async function fetchOnexstavkaEvents(): Promise<ParserFetchResult> {
         eventsCount: 0,
         lastSyncIso: new Date().toISOString(),
         endpointHost: host,
-        note: err instanceof Error ? err.message : 'Блокировка соединения',
+        note: 'Нет прямого ответа от 1xСтавка (ограничение сети/WAF). Подключите линию через импорт JSON из браузера или RU-релей.',
       },
       events: [],
     };

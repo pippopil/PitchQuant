@@ -454,3 +454,121 @@ export async function getAggregatedMatches(
 
   return snapshot;
 }
+
+export interface ImportedFeedBundle {
+  betboom?: {
+    events: ParsedMatchEvent[];
+    updatedAtIso: string;
+    endpointHost: string;
+  };
+  '1xstavka'?: {
+    events: ParsedMatchEvent[];
+    updatedAtIso: string;
+    endpointHost: string;
+  };
+}
+
+/**
+ * Purely merges browser-imported or custom-relay BetBoom / 1xStavka events into matches & source statuses.
+ */
+export function mergeExternalBookmakerEvents(
+  baseMatches: FootballMatch[],
+  baseSources: SourceConnectorStatus[],
+  imported: ImportedFeedBundle
+): { matches: FootballMatch[]; sources: SourceConnectorStatus[] } {
+  const extraEvents: ParsedMatchEvent[] = [
+    ...(imported.betboom?.events ?? []),
+    ...(imported['1xstavka']?.events ?? []),
+  ];
+
+  if (extraEvents.length === 0) {
+    return { matches: baseMatches, sources: baseSources };
+  }
+
+  const matchedExternalIds = new Set<string>();
+
+  const mergedMatches = baseMatches.map((m) => {
+    const existingQuotes = (m.bookmakerQuotes ?? []).filter(
+      (q) => q.sourceId !== 'betboom' && q.sourceId !== '1xstavka'
+    );
+    const addedQuotes: BookmakerOddsQuote[] = [];
+    const originParts = new Set((m.dataOrigin ?? m.weatherNote).split(' + ').filter(Boolean));
+
+    for (const ev of extraEvents) {
+      if (ev.source !== 'betboom' && ev.source !== '1xstavka') continue;
+      if (ev.totals.length === 0) continue;
+      if (!areTeamsMatching(m.homeTeam.name, m.awayTeam.name, ev.homeName, ev.awayName)) continue;
+
+      matchedExternalIds.add(`${ev.source}:${ev.externalId}`);
+      const refLine = m.bookmakerLines.find((b) => Math.abs(b.line - 2.5) < 0.05)?.line ?? 2.5;
+      const altLine =
+        ev.totals.find((t) => Math.abs(t.line - refLine) < 0.05) ?? ev.totals[0];
+      if (!altLine) continue;
+
+      const sourceName = ev.source === 'betboom' ? 'BetBoom' : '1xСтавка';
+      originParts.add(sourceName);
+      if (!addedQuotes.some((q) => q.sourceId === ev.source)) {
+        addedQuotes.push({
+          sourceId: ev.source,
+          sourceName,
+          line: altLine.line,
+          overOdds: altLine.overOdds,
+          underOdds: altLine.underOdds,
+        });
+      }
+    }
+
+    if (addedQuotes.length === 0) return m;
+    return {
+      ...m,
+      dataOrigin: Array.from(originParts).join(' + '),
+      bookmakerQuotes: [...existingQuotes, ...addedQuotes],
+    };
+  });
+
+  // Add top unmatched events from imported BetBoom / 1xStavka feeds (up to 6 extras)
+  const unmatchedExtras = extraEvents
+    .filter(
+      (ev) =>
+        (ev.source === 'betboom' || ev.source === '1xstavka') &&
+        ev.totals.length > 0 &&
+        !matchedExternalIds.has(`${ev.source}:${ev.externalId}`)
+    )
+    .slice(0, 6)
+    .map((ev) => {
+      const mainLine = ev.totals.find((t) => Math.abs(t.line - 2.5) < 0.05) ?? ev.totals[0];
+      const sourceName = ev.source === 'betboom' ? 'BetBoom' : '1xСтавка';
+      const quotes: BookmakerOddsQuote[] = mainLine
+        ? [
+            {
+              sourceId: ev.source as 'betboom' | '1xstavka',
+              sourceName,
+              line: mainLine.line,
+              overOdds: mainLine.overOdds,
+              underOdds: mainLine.underOdds,
+            },
+          ]
+        : [];
+      return toFootballMatch(ev, undefined, quotes);
+    });
+
+  const allMatches = [...mergedMatches, ...unmatchedExtras];
+
+  const mergedSources = baseSources.map((src) => {
+    if (src.id !== 'betboom' && src.id !== '1xstavka') return src;
+    const bundle = imported[src.id];
+    if (!bundle || bundle.events.length === 0) return src;
+    return {
+      ...src,
+      status: 'online' as const,
+      httpStatus: 200,
+      eventsCount: bundle.events.length,
+      lastSyncIso: bundle.updatedAtIso,
+      endpointHost: bundle.endpointHost,
+      note: `Подключён вручную · ${bundle.events.length} матчей (тоталы синхронизированы)`,
+    };
+  });
+
+  return { matches: allMatches, sources: mergedSources };
+}
+

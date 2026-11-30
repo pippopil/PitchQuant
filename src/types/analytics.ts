@@ -95,6 +95,11 @@ export interface MarketPrediction {
   underBookieOdds: number;
   overValueEdge: number; // %
   underValueEdge: number; // %
+  overHistoricalWinRate: number; // %
+  underHistoricalWinRate: number; // %
+  overPotentialRoi: number; // %
+  underPotentialRoi: number; // %
+  historicalSampleSize: number;
   bestSide: MarketSide | 'none';
   bestValueEdge: number;
   kellyFraction: number; // % of bankroll
@@ -116,6 +121,9 @@ export interface TopRecommendation {
   bookmakerOdds: number;
   fairOdds: number;
   valueEdge: number;
+  historicalWinRate: number;
+  potentialRoi: number;
+  historicalSampleSize: number;
   confidence: number;
   kellyFraction: number;
 }
@@ -146,6 +154,7 @@ export interface UserPreferences {
   theme: 'dark' | 'light';
   valueThreshold: number;
   minConfidence: number;
+  minRoiThreshold: number;
   backgroundMonitor: boolean;
   pushEnabled: boolean;
 }

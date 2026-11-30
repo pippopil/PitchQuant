@@ -15,8 +15,18 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import { INITIAL_MATCHES } from './data/matchesData';
-import { analyzeMatch, roundTo, simulateMatchTick } from './ml/goalModel';
-import { getAggregatedMatches } from '../server/parsers/aggregator';
+import {
+  analyzeMatch,
+  filterAlertsByMinRoi,
+  roundTo,
+  simulateMatchTick,
+} from './ml/goalModel';
+import {
+  getAggregatedMatches,
+  mergeExternalBookmakerEvents,
+  type ImportedFeedBundle,
+} from '../server/parsers/aggregator';
+import type { ParsedMatchEvent } from '../server/parsers/types';
 import { fetchFlashscoreMatchStats } from '../server/parsers/flashscore';
 import {
   DEFAULT_PREFERENCES,
@@ -63,6 +73,8 @@ const LS_PREFS_KEY = 'pitchquant_prefs_v1';
 const LS_PICKS_KEY = 'pitchquant_picks_v1';
 const LS_ALERTS_KEY = 'pitchquant_alerts_v1';
 const LS_OVER_FOCUS_KEY = 'pitchquant_over_focus_v1';
+const LS_IMPORTED_FEEDS_KEY = 'pitchquant_imported_feeds_v1';
+const LS_CUSTOM_URLS_KEY = 'pitchquant_custom_feed_urls_v1';
 
 function loadLocal<T>(key: string, fallback: T): T {
   try {
@@ -82,9 +94,10 @@ export default function App() {
   const [liveStreamActive, setLiveStreamActive] = useState<boolean>(true);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState<boolean>(false);
 
-  const [prefs, setPrefs] = useState<Omit<UserPreferences, 'ownerId'>>(() =>
-    loadLocal(LS_PREFS_KEY, DEFAULT_PREFERENCES)
-  );
+  const [prefs, setPrefs] = useState<Omit<UserPreferences, 'ownerId'>>(() => ({
+    ...DEFAULT_PREFERENCES,
+    ...loadLocal<Partial<Omit<UserPreferences, 'ownerId'>>>(LS_PREFS_KEY, DEFAULT_PREFERENCES),
+  }));
   const [savedPicks, setSavedPicks] = useState<SavedPick[]>(() =>
     loadLocal<SavedPick[]>(LS_PICKS_KEY, [])
   );
@@ -106,9 +119,29 @@ export default function App() {
   const [fetchedAtIso, setFetchedAtIso] = useState<string | null>(null);
   const [isRefreshingParsers, setIsRefreshingParsers] = useState<boolean>(false);
   const [isRefreshingStats, setIsRefreshingStats] = useState<boolean>(false);
+  const [importedFeeds, setImportedFeeds] = useState<ImportedFeedBundle>(() =>
+    loadLocal<ImportedFeedBundle>(LS_IMPORTED_FEEDS_KEY, {})
+  );
+  const [customUrls, setCustomUrls] = useState<Partial<Record<'betboom' | '1xstavka', string>>>(
+    () => loadLocal<Partial<Record<'betboom' | '1xstavka', string>>>(LS_CUSTOM_URLS_KEY, {})
+  );
 
   const alertedKeysRef = useRef<Set<string>>(new Set());
   const statsFetchedAtRef = useRef<Map<string, number>>(new Map());
+  const importedFeedsRef = useRef<ImportedFeedBundle>(importedFeeds);
+  const rawSnapshotRef = useRef<{ matches: FootballMatch[]; sources: SourceConnectorStatus[] }>({
+    matches: INITIAL_MATCHES,
+    sources: [],
+  });
+
+  useEffect(() => {
+    importedFeedsRef.current = importedFeeds;
+    localStorage.setItem(LS_IMPORTED_FEEDS_KEY, JSON.stringify(importedFeeds));
+  }, [importedFeeds]);
+
+  useEffect(() => {
+    localStorage.setItem(LS_CUSTOM_URLS_KEY, JSON.stringify(customUrls));
+  }, [customUrls]);
 
   // Apply Dark / Light class to <html> root cleanly
   useEffect(() => {
@@ -172,6 +205,7 @@ export default function App() {
               theme: cloudPrefs.theme,
               valueThreshold: cloudPrefs.valueThreshold,
               minConfidence: cloudPrefs.minConfidence,
+              minRoiThreshold: cloudPrefs.minRoiThreshold,
               backgroundMonitor: cloudPrefs.backgroundMonitor,
               pushEnabled: cloudPrefs.pushEnabled,
             });
@@ -205,16 +239,16 @@ export default function App() {
     return map;
   }, [matches]);
 
-  // Evaluate Value Edge signals across all matches (prioritizing ТБ markets)
+  // Evaluate Value Edge signals across all matches (prioritizing ТБ markets and historical ROI)
   const scanForValueSignals = useCallback(
-    async (matchList: FootballMatch[], threshold: number, minConf: number) => {
+    async (matchList: FootballMatch[], threshold: number, minConf: number, minRoi: number) => {
       for (const m of matchList) {
         if (m.status === 'finished') continue;
         const analysis = analyzeMatch(m);
         const top = analysis.topRecommendation;
         if (!top) continue;
         if (onlyOverFocus && top.marketType !== 'over') continue;
-        if (top.valueEdge >= threshold && top.probability >= minConf) {
+        if (top.valueEdge >= threshold && top.probability >= minConf && top.potentialRoi >= minRoi) {
           const dedupeKey = `${m.id}_${top.label}`;
           if (alertedKeysRef.current.has(dedupeKey)) continue;
           alertedKeysRef.current.add(dedupeKey);
@@ -260,26 +294,40 @@ export default function App() {
         sources?: SourceConnectorStatus[];
         fetchedAtIso?: string;
       }) => {
-        if (Array.isArray(data.sources)) {
-          setSources(data.sources);
+        const incomingMatches = Array.isArray(data.matches) ? data.matches : [];
+        const incomingSources = Array.isArray(data.sources) ? data.sources : [];
+        rawSnapshotRef.current = {
+          matches: incomingMatches.length > 0 ? incomingMatches : rawSnapshotRef.current.matches,
+          sources: incomingSources.length > 0 ? incomingSources : rawSnapshotRef.current.sources,
+        };
+
+        const merged = mergeExternalBookmakerEvents(
+          rawSnapshotRef.current.matches,
+          rawSnapshotRef.current.sources,
+          importedFeedsRef.current
+        );
+
+        if (merged.sources.length > 0) {
+          setSources(merged.sources);
         }
         if (data.fetchedAtIso) {
           setFetchedAtIso(data.fetchedAtIso);
         }
-        if (Array.isArray(data.matches) && data.matches.length > 0) {
+        if (merged.matches.length > 0) {
           setMatches((prev) => {
             const customMatches = prev.filter((m) => m.id.startsWith('custom-'));
-            return [...customMatches, ...data.matches!];
+            return [...customMatches, ...merged.matches];
           });
           setSelectedMatchId((prevId) => {
             if (prevId.startsWith('custom-')) return prevId;
-            const stillExists = data.matches!.some((m) => m.id === prevId);
-            return stillExists ? prevId : data.matches![0].id;
+            const stillExists = merged.matches.some((m) => m.id === prevId);
+            return stillExists ? prevId : merged.matches[0].id;
           });
           void scanForValueSignals(
-            data.matches,
+            merged.matches,
             prefs.valueThreshold,
-            prefs.minConfidence
+            prefs.minConfidence,
+            prefs.minRoiThreshold
           );
         }
       };
@@ -314,7 +362,67 @@ export default function App() {
         setIsRefreshingParsers(false);
       }
     },
-    [prefs.valueThreshold, prefs.minConfidence, scanForValueSignals]
+    [prefs.valueThreshold, prefs.minConfidence, prefs.minRoiThreshold, scanForValueSignals]
+  );
+
+  const handleImportFeedEvents = useCallback(
+    (sourceId: 'betboom' | '1xstavka', events: ParsedMatchEvent[], endpointHost: string) => {
+      const nextBundle: ImportedFeedBundle = {
+        ...importedFeedsRef.current,
+        [sourceId]: {
+          events,
+          updatedAtIso: new Date().toISOString(),
+          endpointHost,
+        },
+      };
+      importedFeedsRef.current = nextBundle;
+      setImportedFeeds(nextBundle);
+
+      const merged = mergeExternalBookmakerEvents(
+        rawSnapshotRef.current.matches,
+        rawSnapshotRef.current.sources,
+        nextBundle
+      );
+      if (merged.sources.length > 0) setSources(merged.sources);
+      if (merged.matches.length > 0) {
+        setMatches((prev) => {
+          const customMatches = prev.filter((m) => m.id.startsWith('custom-'));
+          return [...customMatches, ...merged.matches];
+        });
+      }
+    },
+    []
+  );
+
+  const handleSaveCustomUrl = useCallback((sourceId: 'betboom' | '1xstavka', url: string) => {
+    setCustomUrls((prev) => ({
+      ...prev,
+      [sourceId]: url || undefined,
+    }));
+  }, []);
+
+  const handleClearImportedFeed = useCallback(
+    (sourceId: 'betboom' | '1xstavka') => {
+      const nextBundle: ImportedFeedBundle = { ...importedFeedsRef.current };
+      delete nextBundle[sourceId];
+      importedFeedsRef.current = nextBundle;
+      setImportedFeeds(nextBundle);
+
+      const merged = mergeExternalBookmakerEvents(
+        rawSnapshotRef.current.matches,
+        rawSnapshotRef.current.sources,
+        nextBundle
+      );
+      if (merged.sources.length > 0) setSources(merged.sources);
+      if (merged.matches.length > 0) {
+        setMatches((prev) => {
+          const customMatches = prev.filter((m) => m.id.startsWith('custom-'));
+          return [...customMatches, ...merged.matches];
+        });
+      }
+      void loadLiveParsers(true);
+    },
+    [loadLiveParsers]
   );
 
   // Fetch real parser feeds on initial boot
@@ -402,7 +510,12 @@ export default function App() {
     const tickTimer = window.setInterval(() => {
       setMatches((prev) => {
         const next = prev.map((m) => (m.status === 'live' ? simulateMatchTick(m).updated : m));
-        void scanForValueSignals(next, prefs.valueThreshold, prefs.minConfidence);
+        void scanForValueSignals(
+          next,
+          prefs.valueThreshold,
+          prefs.minConfidence,
+          prefs.minRoiThreshold
+        );
         return next;
       });
     }, 10000);
@@ -410,7 +523,14 @@ export default function App() {
       window.clearInterval(pollTimer);
       window.clearInterval(tickTimer);
     };
-  }, [liveStreamActive, loadLiveParsers, prefs.valueThreshold, prefs.minConfidence, scanForValueSignals]);
+  }, [
+    liveStreamActive,
+    loadLiveParsers,
+    prefs.valueThreshold,
+    prefs.minConfidence,
+    prefs.minRoiThreshold,
+    scanForValueSignals,
+  ]);
 
   // Listen to Service Worker background messages (heartbeat & notification click)
   useEffect(() => {
@@ -419,7 +539,12 @@ export default function App() {
       const data = event.data;
       if (!data) return;
       if (data.type === 'BG_HEARTBEAT_CHECK') {
-        void scanForValueSignals(matches, prefs.valueThreshold, prefs.minConfidence);
+        void scanForValueSignals(
+          matches,
+          prefs.valueThreshold,
+          prefs.minConfidence,
+          prefs.minRoiThreshold
+        );
       }
       if (data.type === 'OPEN_MATCH_FROM_NOTIFICATION' && data.matchId) {
         setSelectedMatchId(String(data.matchId));
@@ -428,7 +553,13 @@ export default function App() {
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
-  }, [matches, prefs.valueThreshold, prefs.minConfidence, scanForValueSignals]);
+  }, [
+    matches,
+    prefs.valueThreshold,
+    prefs.minConfidence,
+    prefs.minRoiThreshold,
+    scanForValueSignals,
+  ]);
 
   const handleUpdatePrefs = useCallback(
     (patch: Partial<Omit<UserPreferences, 'ownerId'>>) => {
@@ -695,7 +826,9 @@ export default function App() {
     void handleRefreshFlashscoreStats(selectedMatch.id, fsId);
   }, [selectedMatch?.id, selectedMatch?.flashscoreId, selectedMatch?.status, handleRefreshFlashscoreStats]);
 
-  const unreadAlertsCount = alerts.filter((a) => !a.acknowledged).length;
+  const unreadAlertsCount = filterAlertsByMinRoi(alerts, prefs.minRoiThreshold).filter(
+    (a) => !a.acknowledged
+  ).length;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#090D16] dark:text-slate-100 transition-colors">
@@ -856,7 +989,7 @@ export default function App() {
               <span>
                 {isRefreshingParsers
                   ? 'Обновление линии...'
-                  : `Парсеры (${sources.filter((s) => s.status === 'online').length}/${sources.length || 4})`}
+                  : `Парсеры: ${sources.filter((s) => s.status === 'online').length} актив.`}
               </span>
             </button>
 
@@ -1197,11 +1330,21 @@ export default function App() {
             fetchedAtIso={fetchedAtIso}
             isRefreshing={isRefreshingParsers}
             totalParsedMatches={matches.length}
+            importedFeeds={importedFeeds}
+            customUrls={customUrls}
             onRefresh={() => loadLiveParsers(true)}
+            onImportFeedEvents={handleImportFeedEvents}
+            onSaveCustomUrl={handleSaveCustomUrl}
+            onClearImportedFeed={handleClearImportedFeed}
           />
         )}
 
-        {activeTab === 'model' && <ModelBacktestView />}
+        {activeTab === 'model' && (
+          <ModelBacktestView
+            minRoiThreshold={prefs.minRoiThreshold}
+            onChangeMinRoi={(nextRoi) => handleUpdatePrefs({ minRoiThreshold: nextRoi })}
+          />
+        )}
       </main>
 
       <CustomMatchModal

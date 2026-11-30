@@ -141,6 +141,11 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                 ? `${top.label} (${top.valueEdge >= 0 ? `+${top.valueEdge}%` : `${top.valueEdge}%`})`
                 : 'Завершён'}
             </p>
+            {top && (
+              <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
+                ROI: {top.potentialRoi >= 0 ? `+${top.potentialRoi}%` : `${top.potentialRoi}%`} · Ист. {Math.round(top.historicalWinRate)}%
+              </p>
+            )}
           </div>
         </div>
 
@@ -193,14 +198,16 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                <th className="py-2.5 px-4 font-medium">Линия</th>
-                <th className="py-2.5 px-3 font-semibold text-right text-emerald-700 dark:text-emerald-400">P(ТБ)</th>
-                <th className="py-2.5 px-3 font-semibold text-right text-emerald-700 dark:text-emerald-400">КФ ТБ</th>
-                <th className="py-2.5 px-3 font-semibold text-right text-emerald-700 dark:text-emerald-400">Value ТБ</th>
-                <th className="py-2.5 px-3 font-medium text-right">P(ТМ)</th>
-                <th className="py-2.5 px-3 font-medium text-right">КФ ТМ</th>
-                <th className="py-2.5 px-3 font-medium text-right">Value ТМ</th>
-                <th className="py-2.5 px-4 font-medium text-right">Сохранить</th>
+                <th className="py-2.5 px-3.5 font-medium">Линия</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right text-emerald-700 dark:text-emerald-400">P(ТБ)</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right text-emerald-700 dark:text-emerald-400">КФ ТБ</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right text-emerald-700 dark:text-emerald-400">Value ТБ</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right text-emerald-700 dark:text-emerald-400">ROI ТБ</th>
+                <th className="py-2.5 px-2.5 font-medium text-right">P(ТМ)</th>
+                <th className="py-2.5 px-2.5 font-medium text-right">КФ ТМ</th>
+                <th className="py-2.5 px-2.5 font-medium text-right">Value ТМ</th>
+                <th className="py-2.5 px-2.5 font-medium text-right">ROI ТМ</th>
+                <th className="py-2.5 px-3.5 font-medium text-right">Сохранить</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
@@ -225,17 +232,17 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
                   >
-                    <td className="py-2.5 px-4 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    <td className="py-2.5 px-3.5 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {m.line.toFixed(1)}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    <td className="py-2.5 px-2.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {m.overProb.toFixed(1)}%
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                    <td className="py-2.5 px-2.5 text-right font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
                       {m.overBookieOdds.toFixed(2)}
                     </td>
                     <td
-                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold ${
                         hasOverValue
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : m.overValueEdge > 0
@@ -249,14 +256,30 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                           ? `+${m.overValueEdge.toFixed(1)}%`
                           : `${m.overValueEdge.toFixed(1)}%`}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                    <td
+                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold ${
+                        m.overPotentialRoi >= 4
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : m.overPotentialRoi > 0
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                      title={`Историческая точность калибровки: ${m.overHistoricalWinRate.toFixed(1)}% (n=${m.historicalSampleSize})`}
+                    >
+                      {isSettled
+                        ? '—'
+                        : m.overPotentialRoi >= 0
+                          ? `+${m.overPotentialRoi.toFixed(1)}%`
+                          : `${m.overPotentialRoi.toFixed(1)}%`}
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400 dark:text-slate-500">
                       {m.underProb.toFixed(1)}%
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400 dark:text-slate-500">
                       {m.underBookieOdds.toFixed(2)}
                     </td>
                     <td
-                      className={`py-2.5 px-3 text-right font-mono tabular-nums ${
+                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
                         !onlyOverFocus && hasUnderValue
                           ? 'font-medium text-emerald-600 dark:text-emerald-400'
                           : !onlyOverFocus && m.underValueEdge > 0
@@ -270,7 +293,23 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                           ? `+${m.underValueEdge.toFixed(1)}%`
                           : `${m.underValueEdge.toFixed(1)}%`}
                     </td>
-                    <td className="py-2.5 px-4 text-right">
+                    <td
+                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
+                        !onlyOverFocus && m.underPotentialRoi >= 4
+                          ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                          : !onlyOverFocus && m.underPotentialRoi > 0
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                      title={`Историческая точность калибровки: ${m.underHistoricalWinRate.toFixed(1)}% (n=${m.historicalSampleSize})`}
+                    >
+                      {isSettled
+                        ? '—'
+                        : m.underPotentialRoi >= 0
+                          ? `+${m.underPotentialRoi.toFixed(1)}%`
+                          : `${m.underPotentialRoi.toFixed(1)}%`}
+                    </td>
+                    <td className="py-2.5 px-3.5 text-right">
                       {isSettled ? (
                         <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
                           Зашёл
@@ -309,6 +348,10 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
               })}
             </tbody>
           </table>
+        </div>
+        <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800/70 text-[11px] text-slate-500 dark:text-slate-400">
+          Потенциальный ROI рассчитан на основе исторической калибровки модели (4 820 матчей),
+          фактической точности по корзине вероятностей и поправки на рынок ТБ/ТМ.
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Cloud, Trash2, ArrowUpRight } from 'lucide-react';
 import type { SavedPick } from '../types/analytics';
+import { computeMarketHistoricalRoi } from '../ml/goalModel';
 
 interface SavedPicksViewProps {
   picks: SavedPick[];
@@ -28,6 +29,19 @@ export const SavedPicksView: React.FC<SavedPicksViewProps> = ({
   const avgEdge =
     picks.length > 0
       ? picks.reduce((sum, p) => sum + p.valueEdge, 0) / picks.length
+      : 0;
+  const pickRois = picks.map((p) =>
+    computeMarketHistoricalRoi({
+      side: p.marketType,
+      line: p.line,
+      modelProbPct: p.modelProbability,
+      bookmakerOdds: p.bookmakerOdds,
+      isLive: p.isLiveSnapshot,
+    })
+  );
+  const avgPotentialRoi =
+    pickRois.length > 0
+      ? pickRois.reduce((sum, r) => sum + r.potentialRoi, 0) / pickRois.length
       : 0;
 
   return (
@@ -86,9 +100,11 @@ export const SavedPicksView: React.FC<SavedPicksViewProps> = ({
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Средний Value Edge</p>
-          <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {picks.length > 0 ? `${avgEdge >= 0 ? '+' : ''}${avgEdge.toFixed(1)}%` : '—'}
+          <p className="text-xs text-slate-500 dark:text-slate-400">Средний Value / ROI</p>
+          <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {picks.length > 0
+              ? `${avgEdge >= 0 ? '+' : ''}${avgEdge.toFixed(1)}% / ${avgPotentialRoi >= 0 ? '+' : ''}${avgPotentialRoi.toFixed(1)}%`
+              : '—'}
           </p>
         </div>
       </div>
@@ -120,12 +136,15 @@ export const SavedPicksView: React.FC<SavedPicksViewProps> = ({
                   <th className="py-3 px-4 font-medium text-right">Вероятность</th>
                   <th className="py-3 px-4 font-medium text-right">КФ БК</th>
                   <th className="py-3 px-4 font-medium text-right">Value</th>
+                  <th className="py-3 px-4 font-medium text-right">Потенц. ROI</th>
                   <th className="py-3 px-4 font-medium">Статус</th>
                   <th className="py-3 px-4 font-medium text-right">Управление</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {picks.map((pick) => (
+                {picks.map((pick, idx) => {
+                  const roiInfo = pickRois[idx];
+                  return (
                   <tr
                     key={pick.id}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
@@ -160,6 +179,18 @@ export const SavedPicksView: React.FC<SavedPicksViewProps> = ({
                       }`}
                     >
                       {pick.valueEdge >= 0 ? `+${pick.valueEdge.toFixed(1)}%` : `${pick.valueEdge.toFixed(1)}%`}
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right font-mono tabular-nums font-medium ${
+                        roiInfo.potentialRoi > 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                      title={`Историческая точность: ${roiInfo.historicalWinRate}% (n=${roiInfo.sampleSize})`}
+                    >
+                      {roiInfo.potentialRoi >= 0
+                        ? `+${roiInfo.potentialRoi.toFixed(1)}%`
+                        : `${roiInfo.potentialRoi.toFixed(1)}%`}
                     </td>
                     <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">
                       {pick.status === 'active' && (
@@ -206,7 +237,8 @@ export const SavedPicksView: React.FC<SavedPicksViewProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
