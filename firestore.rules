@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'theme', 'valueThreshold', 'minConfidence',
+          'backgroundMonitor', 'pushEnabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'theme', 'valueThreshold', 'minConfidence',
+          'backgroundMonitor', 'pushEnabled', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.theme in ['dark', 'light']
+        && data.valueThreshold is number
+        && data.valueThreshold >= 0
+        && data.valueThreshold <= 50
+        && data.minConfidence is number
+        && data.minConfidence >= 30
+        && data.minConfidence <= 99
+        && data.backgroundMonitor is bool
+        && data.pushEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPick(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'matchId', 'matchLabel', 'league', 'marketType', 'line',
+          'modelProbability', 'fairOdds', 'bookmakerOdds', 'valueEdge',
+          'status', 'isLiveSnapshot', 'minuteAtPick', 'scoreAtPick',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'matchId', 'matchLabel', 'league', 'marketType', 'line',
+          'modelProbability', 'fairOdds', 'bookmakerOdds', 'valueEdge',
+          'status', 'isLiveSnapshot', 'minuteAtPick', 'scoreAtPick',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.matchId is string
+        && data.matchId.size() >= 1
+        && data.matchId.size() <= 64
+        && data.matchId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.matchLabel is string
+        && data.matchLabel.size() >= 3
+        && data.matchLabel.size() <= 120
+        && data.league is string
+        && data.league.size() >= 2
+        && data.league.size() <= 80
+        && data.marketType in ['over', 'under']
+        && data.line is number
+        && data.line >= 0.5
+        && data.line <= 6.5
+        && data.modelProbability is number
+        && data.modelProbability >= 1
+        && data.modelProbability <= 99.9
+        && data.fairOdds is number
+        && data.fairOdds >= 1.01
+        && data.fairOdds <= 100
+        && data.bookmakerOdds is number
+        && data.bookmakerOdds >= 1.01
+        && data.bookmakerOdds <= 100
+        && data.valueEdge is number
+        && data.valueEdge >= -50
+        && data.valueEdge <= 200
+        && data.status in ['active', 'won', 'lost', 'void']
+        && data.isLiveSnapshot is bool
+        && data.minuteAtPick is number
+        && data.minuteAtPick >= 0
+        && data.minuteAtPick <= 130
+        && data.scoreAtPick is string
+        && data.scoreAtPick.size() >= 3
+        && data.scoreAtPick.size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSignalAlert(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'matchId', 'matchLabel', 'marketLabel',
+          'valueEdge', 'bookmakerOdds', 'modelProbability',
+          'acknowledged', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'matchId', 'matchLabel', 'marketLabel',
+          'valueEdge', 'bookmakerOdds', 'modelProbability',
+          'acknowledged', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.matchId is string
+        && data.matchId.size() >= 1
+        && data.matchId.size() <= 64
+        && data.matchId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.matchLabel is string
+        && data.matchLabel.size() >= 3
+        && data.matchLabel.size() <= 120
+        && data.marketLabel is string
+        && data.marketLabel.size() >= 2
+        && data.marketLabel.size() <= 32
+        && data.valueEdge is number
+        && data.valueEdge >= -50
+        && data.valueEdge <= 200
+        && data.bookmakerOdds is number
+        && data.bookmakerOdds >= 1.01
+        && data.bookmakerOdds <= 100
+        && data.modelProbability is number
+        && data.modelProbability >= 1
+        && data.modelProbability <= 99.9
+        && data.acknowledged is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'theme', 'valueThreshold', 'minConfidence',
+          'backgroundMonitor', 'pushEnabled', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /picks/{pickId} {
+        allow get: if isValidId(userId) && isValidId(pickId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(pickId)
+          && isOwner(userId)
+          && isValidSavedPick(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(pickId)
+          && isOwner(userId)
+          && isValidSavedPick(incoming(), userId)
+          && hasParentUser(userId)
+          && existing().status == 'active'
+          && incoming().ownerId == existing().ownerId
+          && incoming().matchId == existing().matchId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(pickId) && isOwner(userId) && hasParentUser(userId);
+      }
+
+      match /alerts/{alertId} {
+        allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId) && hasParentUser(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(alertId)
+          && isOwner(userId)
+          && isValidSignalAlert(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(alertId)
+          && isOwner(userId)
+          && isValidSignalAlert(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().matchId == existing().matchId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(alertId) && isOwner(userId) && hasParentUser(userId);
+      }
+    }
+  }
+}

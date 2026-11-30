@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synchronized user analytics preferences, notification thresholds, and theme settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI color theme.",
+          "enum": ["dark", "light"]
+        },
+        "valueThreshold": {
+          "type": "number",
+          "description": "Minimum value edge percentage (e.g. 4.5) to trigger push alerts."
+        },
+        "minConfidence": {
+          "type": "number",
+          "description": "Minimum model probability percentage (e.g. 58) to trigger push alerts."
+        },
+        "backgroundMonitor": {
+          "type": "boolean",
+          "description": "Whether background service worker polling for live signals is enabled."
+        },
+        "pushEnabled": {
+          "type": "boolean",
+          "description": "Whether browser push notifications for value markets are enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "theme",
+        "valueThreshold",
+        "minConfidence",
+        "backgroundMonitor",
+        "pushEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedPick": {
+      "title": "SavedPick",
+      "description": "A tracked Over/Under football forecast saved by the user for cross-device monitoring.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "description": "Identifier of the analyzed football match.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchLabel": {
+          "type": "string",
+          "description": "Human-readable Home vs Away match label.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "league": {
+          "type": "string",
+          "description": "Competition or league name.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "marketType": {
+          "type": "string",
+          "description": "Over (tb) or Under (tm) total goals market.",
+          "enum": ["over", "under"]
+        },
+        "line": {
+          "type": "number",
+          "description": "Total goals line such as 1.5, 2.5, or 3.5."
+        },
+        "modelProbability": {
+          "type": "number",
+          "description": "Model estimated probability percentage (0-100)."
+        },
+        "fairOdds": {
+          "type": "number",
+          "description": "Fair decimal odds derived from model probability."
+        },
+        "bookmakerOdds": {
+          "type": "number",
+          "description": "Market decimal odds captured at save time."
+        },
+        "valueEdge": {
+          "type": "number",
+          "description": "Expected value edge percentage."
+        },
+        "status": {
+          "type": "string",
+          "description": "Tracking status of the prediction.",
+          "enum": ["active", "won", "lost", "void"]
+        },
+        "isLiveSnapshot": {
+          "type": "boolean",
+          "description": "Whether captured during a live match or pre-match."
+        },
+        "minuteAtPick": {
+          "type": "number",
+          "description": "Match minute when the prediction was saved (0 for prematch)."
+        },
+        "scoreAtPick": {
+          "type": "string",
+          "description": "Scoreline at capture time, e.g. 1:0.",
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "matchId",
+        "matchLabel",
+        "league",
+        "marketType",
+        "line",
+        "modelProbability",
+        "fairOdds",
+        "bookmakerOdds",
+        "valueEdge",
+        "status",
+        "isLiveSnapshot",
+        "minuteAtPick",
+        "scoreAtPick",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SignalAlert": {
+      "title": "SignalAlert",
+      "description": "Synced high-value Over/Under signal notification logged for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "description": "Identifier of the football match.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchLabel": {
+          "type": "string",
+          "description": "Home vs Away match title.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "marketLabel": {
+          "type": "string",
+          "description": "Formatted market label such as ТБ 2.5.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "valueEdge": {
+          "type": "number",
+          "description": "Detected value edge percentage."
+        },
+        "bookmakerOdds": {
+          "type": "number",
+          "description": "Market decimal odds at trigger time."
+        },
+        "modelProbability": {
+          "type": "number",
+          "description": "ML model probability percentage."
+        },
+        "acknowledged": {
+          "type": "boolean",
+          "description": "Whether the user has reviewed or dismissed the signal."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "matchId",
+        "matchLabel",
+        "marketLabel",
+        "valueEdge",
+        "bookmakerOdds",
+        "modelProbability",
+        "acknowledged",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user analytics settings, notification thresholds, and theme state."
+    },
+    "/users/{userId}/picks/{pickId}": {
+      "schema": { "$ref": "#/entities/SavedPick" },
+      "description": "User's saved Over/Under predictions synchronized across devices."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SignalAlert" },
+      "description": "User's detected high-value market alerts synchronized across devices."
+    }
+  }
+}

@@ -1,0 +1,240 @@
+import React from 'react';
+import { Bell, BellRing, Check, Radio, ArrowUpRight } from 'lucide-react';
+import type { SignalAlert, UserPreferences } from '../types/analytics';
+import type { NotificationPermissionState } from '../services/notificationService';
+
+interface SignalsViewProps {
+  alerts: SignalAlert[];
+  prefs: Omit<UserPreferences, 'ownerId'>;
+  permissionState: NotificationPermissionState;
+  onlyOverFocus: boolean;
+  onToggleOverFocus: () => void;
+  onRequestPermission: () => Promise<void>;
+  onTestPush: () => Promise<void>;
+  onUpdatePrefs: (patch: Partial<Omit<UserPreferences, 'ownerId'>>) => void;
+  onAcknowledgeAlert: (alertId: string) => void;
+  onOpenMatch: (matchId: string) => void;
+}
+
+export const SignalsView: React.FC<SignalsViewProps> = ({
+  alerts,
+  prefs,
+  permissionState,
+  onlyOverFocus,
+  onToggleOverFocus,
+  onRequestPermission,
+  onTestPush,
+  onUpdatePrefs,
+  onAcknowledgeAlert,
+  onOpenMatch,
+}) => {
+  return (
+    <div className="space-y-6">
+      {/* Control strip */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {onlyOverFocus
+                ? 'Push-сигналы выгодных рынков ТБ (Value Edge)'
+                : 'Push-сигналы выгодных рынков (Value Edge)'}
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
+              Алгоритм сравнивает расчётную вероятность тоталов больше (ТБ) с коэффициентами линии и
+              отправляет уведомление в фоне, когда перевес превышает заданный порог.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onToggleOverFocus}
+              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                onlyOverFocus
+                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <span>{onlyOverFocus ? 'Режим сигналов: Только ТБ' : 'Режим сигналов: ТБ + ТМ'}</span>
+            </button>
+            {permissionState !== 'granted' && (
+              <button
+                type="button"
+                onClick={onRequestPermission}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Bell className="w-4 h-4 shrink-0" />
+                <span>Разрешить Push-уведомления</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onTestPush}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <BellRing className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>Тест сигнала</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div>
+            <label
+              htmlFor="value-threshold-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              Минимальный Value Edge (%)
+            </label>
+            <input
+              id="value-threshold-input"
+              type="number"
+              min={1}
+              max={25}
+              step={0.5}
+              value={prefs.valueThreshold}
+              onChange={(e) =>
+                onUpdatePrefs({
+                  valueThreshold: Math.max(0.5, Math.min(25, Number(e.target.value) || 4.5)),
+                })
+              }
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="min-confidence-input"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              Мин. вероятность модели (%)
+            </label>
+            <input
+              id="min-confidence-input"
+              type="number"
+              min={35}
+              max={95}
+              step={1}
+              value={prefs.minConfidence}
+              onChange={(e) =>
+                onUpdatePrefs({
+                  minConfidence: Math.max(35, Math.min(95, Number(e.target.value) || 58)),
+                })
+              }
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="flex flex-col justify-end">
+            <button
+              type="button"
+              onClick={() => onUpdatePrefs({ backgroundMonitor: !prefs.backgroundMonitor })}
+              className={`w-full rounded-lg border px-3 py-2 text-sm font-medium transition-colors cursor-pointer flex items-center justify-between ${
+                prefs.backgroundMonitor
+                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Radio className="w-4 h-4 shrink-0" />
+                <span>Фоновый сканер</span>
+              </span>
+              <span className="font-mono text-xs">
+                {prefs.backgroundMonitor ? 'ВКЛ' : 'ВЫКЛ'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-col justify-end">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+              Статус браузера:{' '}
+              <span className="font-medium text-slate-900 dark:text-slate-100">
+                {permissionState === 'granted'
+                  ? 'Push разрешён'
+                  : permissionState === 'denied'
+                    ? 'Заблокирован в браузере'
+                    : permissionState === 'unsupported'
+                      ? 'Только внутри приложения'
+                      : 'Ожидает разрешения'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Signals Table */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Лента выявленных сигналов ({alerts.length})
+          </h3>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Фильтр: Value ≥ {prefs.valueThreshold.toFixed(1)}% · P ≥ {prefs.minConfidence}%
+          </span>
+        </div>
+
+        {alerts.length === 0 ? (
+          <div className="p-8 text-center">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Активных сигналов выше порога +{prefs.valueThreshold.toFixed(1)}% пока не зафиксировано.
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Снизьте порог Value Edge или запустите проверку лайв-матчей.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {alerts.map((alert) => (
+              <div
+                key={alert.id}
+                className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                  alert.acknowledged ? 'opacity-65' : ''
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <span>{alert.matchLabel}</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                      {alert.marketLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    Коэф. БК {alert.bookmakerOdds.toFixed(2)} · Вероятность модели{' '}
+                    {alert.modelProbability.toFixed(1)}% · Value +{alert.valueEdge.toFixed(1)}% ·{' '}
+                    {new Date(alert.createdAtIso).toLocaleTimeString('ru-RU', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenMatch(alert.matchId)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Разбор матча</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                  {!alert.acknowledged && (
+                    <button
+                      type="button"
+                      onClick={() => onAcknowledgeAlert(alert.id)}
+                      aria-label={`Отметить сигнал ${alert.matchLabel} прочитанным`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Прочитано</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

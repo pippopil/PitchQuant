@@ -1,0 +1,6 @@
+{
+  "name": "PitchQuant",
+  "description": "Аналитическая платформа прогнозирования ТБ и ТМ в футболе на базе ML-моделей, визуализации лайв-трендов, push-сигналов и межустройственной синхронизации.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
