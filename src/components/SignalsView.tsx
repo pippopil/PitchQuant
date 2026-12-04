@@ -1,11 +1,24 @@
 import React, { useMemo } from 'react';
 import { Bell, BellRing, Check, Radio, ArrowUpRight, TrendingUp } from 'lucide-react';
-import { computeSignalHistoricalRoi, filterAlertsByMinRoi } from '../ml/goalModel';
-import type { SignalAlert, UserPreferences } from '../types/analytics';
+import {
+  classifyPassGrade,
+  computeSignalHistoricalRoi,
+  filterAlertsByMinRoi,
+} from '../ml/goalModel';
+import { resolveSignalOutcome } from '../ml/signalStats';
+import { SignalsRoiStatsPanel } from './SignalsRoiStatsPanel';
+import type {
+  FootballMatch,
+  SavedPick,
+  SignalAlert,
+  UserPreferences,
+} from '../types/analytics';
 import type { NotificationPermissionState } from '../services/notificationService';
 
 interface SignalsViewProps {
   alerts: SignalAlert[];
+  matches: FootballMatch[];
+  savedPicks: SavedPick[];
   prefs: Omit<UserPreferences, 'ownerId'>;
   permissionState: NotificationPermissionState;
   onlyOverFocus: boolean;
@@ -19,6 +32,8 @@ interface SignalsViewProps {
 
 export const SignalsView: React.FC<SignalsViewProps> = ({
   alerts,
+  matches,
+  savedPicks,
   prefs,
   permissionState,
   onlyOverFocus,
@@ -170,6 +185,15 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
         </div>
       </div>
 
+      {/* Aggregated Past Signal Pass-Rate Component (ROI-filtered, Value Edge > 5%) */}
+      <SignalsRoiStatsPanel
+        alerts={alerts}
+        minRoiThreshold={prefs.minRoiThreshold}
+        matches={matches}
+        savedPicks={savedPicks}
+        onResetRoiFilter={() => onUpdatePrefs({ minRoiThreshold: 0 })}
+      />
+
       {/* Signals Table */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -209,28 +233,66 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {visibleAlerts.map((alert) => {
               const roiStats = computeSignalHistoricalRoi(alert);
-              const isPositiveRoi = roiStats.potentialRoi > 0;
+              const potentialRoi =
+                typeof alert.potentialRoi === 'number' && Number.isFinite(alert.potentialRoi)
+                  ? alert.potentialRoi
+                  : roiStats.potentialRoi;
+              const isPositiveEdge = alert.valueEdge > 0;
+              const isPositiveRoi = potentialRoi > 0;
+              const passGrade = classifyPassGrade({
+                probPct: alert.modelProbability,
+                valueEdge: alert.valueEdge,
+                potentialRoi,
+                odds: alert.bookmakerOdds,
+                dataReliability: 74,
+              });
+              const outcome = resolveSignalOutcome(alert, matches, savedPicks);
               return (
                 <div
                   key={alert.id}
-                  className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                  className={`px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 transition-colors ${
                     alert.acknowledged ? 'opacity-65' : ''
                   }`}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
                       <span>{alert.matchLabel}</span>
                       <span className="text-slate-400">·</span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-mono">
                         {alert.marketLabel}
                       </span>
+                      {passGrade !== 'skip' && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold ${
+                            passGrade === 'A'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                              : passGrade === 'B'
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40'
+                          }`}
+                        >
+                          Класс {passGrade}
+                        </span>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
                       Коэф. БК {alert.bookmakerOdds.toFixed(2)} · Вероятность модели{' '}
-                      {alert.modelProbability.toFixed(1)}% · Value{' '}
-                      {alert.valueEdge >= 0
-                        ? `+${alert.valueEdge.toFixed(1)}%`
-                        : `${alert.valueEdge.toFixed(1)}%`}{' '}
+                      {alert.modelProbability.toFixed(1)}% · Стратегия {roiStats.marketTierLabel} ·{' '}
+                      <span
+                        className={
+                          outcome === 'won'
+                            ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                            : outcome === 'lost'
+                              ? 'text-rose-600 dark:text-rose-400 font-medium'
+                              : ''
+                        }
+                      >
+                        {outcome === 'won'
+                          ? 'Зашёл'
+                          : outcome === 'lost'
+                            ? 'Не зашёл'
+                            : 'В игре'}
+                      </span>{' '}
                       ·{' '}
                       {new Date(alert.createdAtIso).toLocaleTimeString('ru-RU', {
                         hour: '2-digit',
@@ -240,56 +302,90 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <div
-                      className={`rounded-lg border px-3 py-1.5 text-right tabular-nums ${
-                        isPositiveRoi
-                          ? 'border-emerald-500/35 bg-emerald-500/10'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60'
-                      }`}
-                      title={`Историческая точность рынка ${roiStats.marketTierLabel}: ${roiStats.historicalWinRate}% (выборка n=${roiStats.sampleSize})`}
-                    >
-                      <div className="flex items-center justify-end gap-1 text-xs font-mono font-semibold">
-                        <TrendingUp
-                          className={`w-3.5 h-3.5 ${
-                            isPositiveRoi
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-400'
+                    {/* Value Edge & Ожидаемый ROI paired cards */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div
+                        className={`rounded-lg border px-3 py-1.5 min-w-[124px] tabular-nums ${
+                          isPositiveEdge
+                            ? 'border-sky-500/35 bg-sky-500/10'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60'
+                        }`}
+                      >
+                        <div className="text-[10px] uppercase tracking-wide font-medium text-slate-500 dark:text-slate-400">
+                          Value Edge
+                        </div>
+                        <div
+                          className={`text-sm font-mono font-semibold mt-0.5 ${
+                            isPositiveEdge
+                              ? 'text-sky-700 dark:text-sky-300'
+                              : 'text-slate-700 dark:text-slate-300'
                           }`}
-                        />
-                        <span
-                          className={
+                        >
+                          {alert.valueEdge >= 0
+                            ? `+${alert.valueEdge.toFixed(1)}%`
+                            : `${alert.valueEdge.toFixed(1)}%`}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          КФ {alert.bookmakerOdds.toFixed(2)} · P {alert.modelProbability.toFixed(0)}%
+                        </div>
+                      </div>
+
+                      <div
+                        className={`rounded-lg border px-3 py-1.5 min-w-[144px] tabular-nums ${
+                          isPositiveRoi
+                            ? 'border-emerald-500/35 bg-emerald-500/10'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60'
+                        }`}
+                        title={`Ожидаемый ROI стратегии ${roiStats.marketTierLabel}: ист. точность ${roiStats.historicalWinRate}% (выборка n=${roiStats.sampleSize})`}
+                      >
+                        <div className="flex items-center gap-1 text-[10px] uppercase tracking-wide font-medium text-slate-500 dark:text-slate-400">
+                          <TrendingUp
+                            className={`w-3 h-3 shrink-0 ${
+                              isPositiveRoi
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400'
+                            }`}
+                          />
+                          <span>Ожидаемый ROI</span>
+                        </div>
+                        <div
+                          className={`text-sm font-mono font-semibold mt-0.5 ${
                             isPositiveRoi
                               ? 'text-emerald-700 dark:text-emerald-300'
                               : 'text-slate-600 dark:text-slate-300'
-                          }
+                          }`}
                         >
-                          ROI {roiStats.potentialRoi >= 0 ? `+${roiStats.potentialRoi.toFixed(1)}%` : `${roiStats.potentialRoi.toFixed(1)}%`}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {roiStats.marketTierLabel} · ист. {roiStats.historicalWinRate.toFixed(0)}%
+                          {potentialRoi >= 0
+                            ? `+${potentialRoi.toFixed(1)}%`
+                            : `${potentialRoi.toFixed(1)}%`}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {roiStats.marketTierLabel} · ист. {roiStats.historicalWinRate.toFixed(0)}%
+                        </div>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenMatch(alert.matchId)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <span>Разбор матча</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
-                    {!alert.acknowledged && (
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onAcknowledgeAlert(alert.id)}
-                        aria-label={`Отметить сигнал ${alert.matchLabel} прочитанным`}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                        onClick={() => onOpenMatch(alert.matchId)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Прочитано</span>
+                        <span>Разбор матча</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      {!alert.acknowledged && (
+                        <button
+                          type="button"
+                          onClick={() => onAcknowledgeAlert(alert.id)}
+                          aria-label={`Отметить сигнал ${alert.matchLabel} прочитанным`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Прочитано</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

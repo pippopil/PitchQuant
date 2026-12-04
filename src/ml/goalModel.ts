@@ -132,11 +132,20 @@ export function computeSignalHistoricalRoi(signal: {
 }
 
 export function filterAlertsByMinRoi<
-  T extends { marketLabel: string; modelProbability: number; bookmakerOdds: number },
+  T extends {
+    marketLabel: string;
+    modelProbability: number;
+    bookmakerOdds: number;
+    potentialRoi?: number;
+  },
 >(alerts: T[], minRoiThreshold: number): T[] {
-  return alerts.filter(
-    (alert) => computeSignalHistoricalRoi(alert).potentialRoi >= minRoiThreshold
-  );
+  return alerts.filter((alert) => {
+    const roi =
+      typeof alert.potentialRoi === 'number' && Number.isFinite(alert.potentialRoi)
+        ? alert.potentialRoi
+        : computeSignalHistoricalRoi(alert).potentialRoi;
+    return roi >= minRoiThreshold;
+  });
 }
 
 export function clamp(val: number, min: number, max: number): number {
@@ -152,6 +161,179 @@ export function poissonPMF(k: number, lambda: number): number {
   if (k < 0 || k > MAX_GOALS_GRID || lambda < 0) return 0;
   if (lambda === 0) return k === 0 ? 1 : 0;
   return (Math.exp(-lambda) * Math.pow(lambda, k)) / FACTORIALS[k];
+}
+
+/**
+ * Power-method two-way de-vigging: solves (1/over)^k + (1/under)^k = 1
+ * to remove bookmaker margin without distorting favorite/longshot odds.
+ */
+export function devigPowerOdds(
+  overOdds: number,
+  underOdds: number
+): { fairOverProb: number; fairUnderProb: number; marginPct: number } {
+  const o1 = Math.max(1.01, overOdds);
+  const o2 = Math.max(1.01, underOdds);
+  const imp1 = 1 / o1;
+  const imp2 = 1 / o2;
+  const sumImp = imp1 + imp2;
+  const marginPct = roundTo((sumImp - 1) * 100, 2);
+
+  if (sumImp <= 1.0001) {
+    return {
+      fairOverProb: clamp(imp1 / sumImp, 0.01, 0.99),
+      fairUnderProb: clamp(imp2 / sumImp, 0.01, 0.99),
+      marginPct: Math.max(0, marginPct),
+    };
+  }
+
+  let lo = 0.5;
+  let hi = 2.5;
+  for (let i = 0; i < 22; i++) {
+    const mid = (lo + hi) * 0.5;
+    const val = Math.pow(imp1, mid) + Math.pow(imp2, mid);
+    if (val > 1) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const k = (lo + hi) * 0.5;
+  const fairOverProb = clamp(Math.pow(imp1, k), 0.01, 0.99);
+  const fairUnderProb = clamp(1 - fairOverProb, 0.01, 0.99);
+  return { fairOverProb, fairUnderProb, marginPct };
+}
+
+/**
+ * Negative Binomial (Gamma-Poisson mixture) PMF to capture football goal overdispersion.
+ * Prevents thin-tailed Poisson from overestimating 4+ / 5+ goal longshots.
+ */
+export function negBinomialPMF(k: number, mean: number, dispersionAlpha: number): number {
+  if (k < 0 || k > MAX_GOALS_GRID || mean < 0) return 0;
+  if (mean === 0) return k === 0 ? 1 : 0;
+  if (dispersionAlpha <= 0.002) return poissonPMF(k, mean);
+
+  const r = 1 / dispersionAlpha;
+  const p = r / (r + mean);
+  const q = 1 - p;
+
+  let prob = Math.pow(p, r);
+  for (let idx = 1; idx <= k; idx++) {
+    prob = prob * ((r + idx - 1) / idx) * q;
+  }
+  return clamp(prob, 0, 1);
+}
+
+/**
+ * Bayesian log-odds (logit) ensemble pooling between statistical ML probability and de-vigged market prior.
+ */
+export function logitPoolProbabilities(
+  modelProb: number,
+  marketProb: number,
+  modelWeight: number
+): number {
+  const pm = clamp(modelProb, 0.01, 0.99);
+  const pk = clamp(marketProb, 0.01, 0.99);
+  const w = clamp(modelWeight, 0.15, 0.85);
+  const logitM = Math.log(pm / (1 - pm));
+  const logitK = Math.log(pk / (1 - pk));
+  const pooledLogit = w * logitM + (1 - w) * logitK;
+  return clamp(1 / (1 + Math.exp(-pooledLogit)), 0.01, 0.99);
+}
+
+/**
+ * Computes Shot Quality (xG/SoT), finishing regression (Actual Goals vs xG),
+ * and corner/territorial pressure adjustments for live matches.
+ */
+export function computeShotQualityAndRegression(match: FootballMatch): {
+  shotQualityMult: number;
+  regressionDeltaGoals: number;
+  pressureMult: number;
+} {
+  if (match.status !== 'live' || match.live.minute <= 4) {
+    return { shotQualityMult: 1, regressionDeltaGoals: 0, pressureMult: 1 };
+  }
+
+  const min = Math.max(5, match.live.minute);
+  const totalXG = match.live.homeXG + match.live.awayXG;
+  const totalShots = match.live.homeShotsOnTarget + match.live.awayShotsOnTarget;
+  const totalGoals = match.live.homeGoals + match.live.awayGoals;
+  const totalCorners = match.live.homeCorners + match.live.awayCorners;
+
+  // xG per shot on target benchmark ~0.185 in top-flight football
+  const xgPerShot = totalShots >= 2 ? totalXG / totalShots : 0.18;
+  const shotQualityMult = clamp(1 + (xgPerShot - 0.185) * 0.45, 0.91, 1.09);
+
+  // Finishing luck regression: if goals >> xG, future conversion mean-reverts; if xG >> goals, positive lift
+  const diffXGvsGoals = totalXG - totalGoals;
+  const remainingFrac = Math.max(0.05, (90 - Math.min(86, min)) / 90);
+  const regressionDeltaGoals = roundTo(
+    clamp(diffXGvsGoals * 0.14 * remainingFrac, -0.24, 0.24),
+    3
+  );
+
+  // Corner velocity benchmark ~9.6 per 90 min
+  const corners90 = (totalCorners / min) * 90;
+  const pressureMult = clamp(1 + (corners90 - 9.6) * 0.008, 0.94, 1.07);
+
+  return { shotQualityMult, regressionDeltaGoals, pressureMult };
+}
+
+/**
+ * Evaluates telemetry completeness (0..100) so sparse or derived feeds shrink conservatively toward the market.
+ */
+export function evaluateDataReliability(match: FootballMatch): number {
+  const hasRealFlashscore = Boolean(match.flashscoreId) || match.dataOrigin?.includes('Flashscore') || !match.dataOrigin;
+  if (match.status === 'prematch') {
+    return hasRealFlashscore ? 78 : 58;
+  }
+  const min = match.live.minute;
+  const telemetrySignal =
+    match.live.homeShotsOnTarget +
+    match.live.awayShotsOnTarget +
+    match.live.homeCorners +
+    match.live.awayCorners;
+
+  let score = hasRealFlashscore ? 74 : 52;
+  if (min >= 20) score += 8;
+  else if (min < 10) score -= 10;
+  if (telemetrySignal >= 6) score += 8;
+
+  if (match.scoreValidation?.status === 'anomaly_flagged') {
+    score -= 34;
+  } else if (
+    match.scoreValidation?.status === 'rechecked_corrected' ||
+    match.scoreValidation?.status === 'rechecked_confirmed'
+  ) {
+    score += 4;
+  }
+
+  return Math.round(clamp(score, 25, 94));
+}
+
+export function classifyPassGrade(params: {
+  probPct: number;
+  valueEdge: number;
+  potentialRoi: number;
+  odds: number;
+  dataReliability: number;
+}): 'A' | 'B' | 'C' | 'skip' {
+  const { probPct, valueEdge, potentialRoi, odds, dataReliability } = params;
+  if (valueEdge < 0.8 || potentialRoi < 0.5 || probPct < 50 || odds > 2.85) {
+    return 'skip';
+  }
+  if (
+    probPct >= 60 &&
+    valueEdge >= 3.0 &&
+    potentialRoi >= 3.5 &&
+    odds <= 2.15 &&
+    dataReliability >= 66
+  ) {
+    return 'A';
+  }
+  if (probPct >= 55 && valueEdge >= 1.5 && potentialRoi >= 1.5 && odds <= 2.45) {
+    return 'B';
+  }
+  return 'C';
 }
 
 /**
@@ -266,7 +448,7 @@ export function computePrematchLambdas(
 }
 
 /**
- * Real-time Bayesian & time-decay intensity adjustment for remaining match time.
+ * Real-time Bayesian & time-decay intensity adjustment with Shot Quality & xG finishing regression.
  */
 export function computeLiveRemainingLambdas(
   preHome: number,
@@ -278,29 +460,32 @@ export function computeLiveRemainingLambdas(
   alpha: number;
   momentumIndex: number;
   liveImpact: number;
+  xgRegressionDelta: number;
 } {
   if (match.status === 'finished') {
-    return { remHome: 0, remAway: 0, alpha: 1, momentumIndex: 0, liveImpact: 0 };
+    return { remHome: 0, remAway: 0, alpha: 1, momentumIndex: 0, liveImpact: 0, xgRegressionDelta: 0 };
   }
   if (match.status === 'prematch' || match.live.minute <= 0) {
-    return { remHome: preHome, remAway: preAway, alpha: 0, momentumIndex: 50, liveImpact: 0 };
+    return { remHome: preHome, remAway: preAway, alpha: 0, momentumIndex: 50, liveImpact: 0, xgRegressionDelta: 0 };
   }
 
   const min = clamp(match.live.minute, 1, 90);
   const remFraction = Math.max(0.025, (90 - Math.min(88.5, min)) / 90);
 
   // Late-game goal rate acceleration (fatigue + tactical pressing)
-  const lateGameCurve = 1 + 0.16 * Math.pow(min / 90, 2);
+  const lateGameCurve = 1 + 0.14 * Math.pow(min / 90, 2);
 
-  // Score-state elasticity
+  // Score-state elasticity (stronger dampening for comfortable 2+ goal leads late)
   const goalDiff = match.live.homeGoals - match.live.awayGoals;
   let scoreStateMult = 1;
   if (Math.abs(goalDiff) === 1 && min >= 60) {
-    scoreStateMult = 1.15;
+    scoreStateMult = 1.14;
   } else if (goalDiff === 0 && min >= 70) {
-    scoreStateMult = 0.94;
-  } else if (Math.abs(goalDiff) >= 3 && min >= 72) {
-    scoreStateMult = 0.82;
+    scoreStateMult = 0.88;
+  } else if (Math.abs(goalDiff) === 2 && min >= 68) {
+    scoreStateMult = 0.87;
+  } else if (Math.abs(goalDiff) >= 3 && min >= 65) {
+    scoreStateMult = 0.78;
   }
 
   // Red card asymmetric impact
@@ -309,35 +494,52 @@ export function computeLiveRemainingLambdas(
   const awayRedFactor = match.live.redCardsAway > 0 ? 0.74 : 1;
   const homeRedBoostForAway = match.live.redCardsHome > 0 ? 1.24 : 1;
 
-  // Empirical live xG + shot velocity projected to 90 minutes
-  const elapsedEffective = Math.max(10, min);
+  // Empirical live xG + shot velocity projected to 90 minutes (reduced double-counting weight)
+  const elapsedEffective = Math.max(12, min);
   const homeLive90Rate =
-    ((match.live.homeXG +
-      0.065 * match.live.homeShotsOnTarget +
-      0.008 * match.live.homeDangerousAttacks) /
+    ((match.live.homeXG * 0.88 +
+      0.048 * match.live.homeShotsOnTarget +
+      0.006 * match.live.homeDangerousAttacks) /
       elapsedEffective) *
     90;
   const awayLive90Rate =
-    ((match.live.awayXG +
-      0.065 * match.live.awayShotsOnTarget +
-      0.008 * match.live.awayDangerousAttacks) /
+    ((match.live.awayXG * 0.88 +
+      0.048 * match.live.awayShotsOnTarget +
+      0.006 * match.live.awayDangerousAttacks) /
       elapsedEffective) *
     90;
 
+  const { shotQualityMult, regressionDeltaGoals, pressureMult } =
+    computeShotQualityAndRegression(match);
+
   // Time-decay blending factor between pre-match prior and live telemetry
-  const alpha = roundTo(1 - Math.exp(-min / 34), 3);
+  const alpha = roundTo(1 - Math.exp(-min / 38), 3);
 
-  const blendedHome90 = clamp((1 - alpha) * preHome + alpha * homeLive90Rate, 0.25, 4.2);
-  const blendedAway90 = clamp((1 - alpha) * preAway + alpha * awayLive90Rate, 0.25, 4.0);
+  const blendedHome90 = clamp((1 - alpha) * preHome + alpha * homeLive90Rate, 0.25, 3.6);
+  const blendedAway90 = clamp((1 - alpha) * preAway + alpha * awayLive90Rate, 0.25, 3.4);
 
-  const remHome = roundTo(
-    blendedHome90 * remFraction * lateGameCurve * scoreStateMult * homeRedFactor * awayRedBoostForHome,
-    3
-  );
-  const remAway = roundTo(
-    blendedAway90 * remFraction * lateGameCurve * scoreStateMult * awayRedFactor * homeRedBoostForAway,
-    3
-  );
+  const regShareH = blendedHome90 / Math.max(0.5, blendedHome90 + blendedAway90);
+  const baseRemHome =
+    blendedHome90 *
+    remFraction *
+    lateGameCurve *
+    scoreStateMult *
+    shotQualityMult *
+    pressureMult *
+    homeRedFactor *
+    awayRedBoostForHome;
+  const baseRemAway =
+    blendedAway90 *
+    remFraction *
+    lateGameCurve *
+    scoreStateMult *
+    shotQualityMult *
+    pressureMult *
+    awayRedFactor *
+    homeRedBoostForAway;
+
+  const remHome = roundTo(Math.max(0.02, baseRemHome + regressionDeltaGoals * regShareH), 3);
+  const remAway = roundTo(Math.max(0.02, baseRemAway + regressionDeltaGoals * (1 - regShareH)), 3);
 
   const totalLiveRate = homeLive90Rate + awayLive90Rate;
   const totalPreRate = preHome + preAway;
@@ -347,37 +549,60 @@ export function computeLiveRemainingLambdas(
     clamp(
       50 +
         (totalLiveRate - totalPreRate) * 18 +
-        (match.live.homeDangerousAttacks + match.live.awayDangerousAttacks) / Math.max(1, min) * 6 -
+        ((match.live.homeDangerousAttacks + match.live.awayDangerousAttacks) / Math.max(1, min)) * 6 -
         5,
       12,
       98
     )
   );
 
-  return { remHome, remAway, alpha, momentumIndex, liveImpact };
+  return {
+    remHome,
+    remAway,
+    alpha,
+    momentumIndex,
+    liveImpact,
+    xgRegressionDelta: regressionDeltaGoals,
+  };
 }
 
 /**
- * Full probabilistic evaluation for Over/Under markets on a match.
+ * Full probabilistic evaluation for Over/Under markets using:
+ * - Negative Binomial (Gamma-Poisson) overdispersion + Dixon-Coles adjustment
+ * - Power de-vigging + Bayesian Logit Ensemble shrinkage toward bookmaker prior
+ * - High-pass risk-adjusted selection algorithm (Pass Grades A/B/C/skip)
  */
 export function analyzeMatch(match: FootballMatch): MatchAnalysis {
   const { lambdaHome: preHome, lambdaAway: preAway, dixonColesRho, features } =
     computePrematchLambdas(match.homeTeam, match.awayTeam);
 
-  const { remHome, remAway, alpha, momentumIndex, liveImpact } =
+  const { remHome, remAway, alpha, momentumIndex, liveImpact, xgRegressionDelta } =
     computeLiveRemainingLambdas(preHome, preAway, match);
 
   const currentTotal = match.live.homeGoals + match.live.awayGoals;
   const expectedTotalGoals = roundTo(currentTotal + remHome + remAway, 2);
+  const dataReliability = evaluateDataReliability(match);
 
-  // Build remaining goal probability matrix with Dixon-Coles normalization
+  // Overdispersion alpha (0.08..0.20): thicker tails when tempo/red-cards or early uncertainty are higher
+  const overdispersionAlpha = roundTo(
+    clamp(
+      0.11 +
+        (match.live.redCardsHome + match.live.redCardsAway) * 0.04 +
+        (match.status === 'live' ? 0.02 : 0.01),
+      0.08,
+      0.22
+    ),
+    3
+  );
+
+  // Build remaining goal probability matrix using Negative Binomial + Dixon-Coles normalization
   const matrix: number[][] = [];
   let normSum = 0;
   for (let i = 0; i <= MAX_GOALS_GRID; i++) {
     matrix[i] = [];
-    const pH = poissonPMF(i, remHome);
+    const pH = negBinomialPMF(i, remHome, overdispersionAlpha);
     for (let j = 0; j <= MAX_GOALS_GRID; j++) {
-      const pA = poissonPMF(j, remAway);
+      const pA = negBinomialPMF(j, remAway, overdispersionAlpha);
       const tau =
         match.status === 'prematch' ? dixonColesTau(i, j, remHome, remAway, dixonColesRho) : 1;
       const prob = pH * pA * tau;
@@ -407,12 +632,27 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
     probability: roundTo(fivePlus * 100, 1),
   });
 
+  const { shotQualityMult } = computeShotQualityAndRegression(match);
   const featureContributions: FeatureImpact[] =
     match.status === 'live'
-      ? [...features, { label: 'Live-темп xG и удары', impact: liveImpact }]
+      ? [
+          ...features,
+          { label: 'Live-темп xG и удары', impact: liveImpact },
+          {
+            label: 'Качество ударов и регрессия xG',
+            impact: roundTo((shotQualityMult - 1) * 100 + xgRegressionDelta * 20, 1),
+          },
+        ]
       : features;
 
   const isLiveMatch = match.status === 'live';
+
+  // Weight placed on statistical model vs de-vigged bookmaker prior in Logit Ensemble
+  const modelBlendWeight = clamp(
+    dataReliability >= 75 ? 0.62 : dataReliability >= 60 ? 0.5 : 0.36,
+    0.34,
+    0.66
+  );
 
   const markets: MarketPrediction[] = match.bookmakerLines.map((bLine) => {
     const line = bLine.line;
@@ -421,6 +661,8 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
         line,
         overProb: 100,
         underProb: 0,
+        marketFairOverProb: 100,
+        marketFairUnderProb: 0,
         overFairOdds: 1.0,
         underFairOdds: 99.0,
         overBookieOdds: bLine.overOdds,
@@ -437,18 +679,30 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
         kellyFraction: 0,
         settledState: 'over_won',
         confidence: 100,
+        overPassGrade: 'skip',
+        underPassGrade: 'skip',
       };
     }
 
-    let underP = 0;
+    let rawUnderP = 0;
     for (let g = 0; g < Math.ceil(line); g++) {
-      underP += totalGoalProbs[g] ?? 0;
+      rawUnderP += totalGoalProbs[g] ?? 0;
     }
-    underP = clamp(underP, 0.01, 0.99);
-    const overP = clamp(1 - underP, 0.01, 0.99);
+    rawUnderP = clamp(rawUnderP, 0.01, 0.99);
+    const rawOverP = clamp(1 - rawUnderP, 0.01, 0.99);
+
+    // Power de-vigged market prior + Logit Bayesian shrinkage
+    const { fairOverProb: marketFairOver, fairUnderProb: marketFairUnder } = devigPowerOdds(
+      bLine.overOdds,
+      bLine.underOdds
+    );
+    const overP = logitPoolProbabilities(rawOverP, marketFairOver, modelBlendWeight);
+    const underP = clamp(1 - overP, 0.01, 0.99);
 
     const overProbPct = roundTo(overP * 100, 1);
     const underProbPct = roundTo(underP * 100, 1);
+    const marketFairOverProb = roundTo(marketFairOver * 100, 1);
+    const marketFairUnderProb = roundTo(marketFairUnder * 100, 1);
     const overFairOdds = roundTo(1 / overP, 2);
     const underFairOdds = roundTo(1 / underP, 2);
 
@@ -470,6 +724,21 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
       isLive: isLiveMatch,
     });
 
+    const overPassGrade = classifyPassGrade({
+      probPct: overProbPct,
+      valueEdge: overValueEdge,
+      potentialRoi: overHist.potentialRoi,
+      odds: bLine.overOdds,
+      dataReliability,
+    });
+    const underPassGrade = classifyPassGrade({
+      probPct: underProbPct,
+      valueEdge: underValueEdge,
+      potentialRoi: underHist.potentialRoi,
+      odds: bLine.underOdds,
+      dataReliability,
+    });
+
     let bestSide: 'over' | 'under' | 'none' = 'none';
     let bestValueEdge = Math.max(overValueEdge, underValueEdge);
     let bestProb = 0.5;
@@ -483,23 +752,29 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
       bestSide = 'under';
       bestProb = underP;
       bestOdds = bLine.underOdds;
-    } else {
-      bestValueEdge = Math.max(overValueEdge, underValueEdge);
     }
 
-    // Quarter-Kelly stake percentage capped at 5%
-    const rawKelly = bestSide !== 'none' ? ((bestOdds * bestProb - 1) / Math.max(0.05, bestOdds - 1)) * 0.25 * 100 : 0;
+    // Quarter-Kelly stake percentage capped at 5%, zeroed out if low pass grade
+    const rawKelly =
+      bestSide !== 'none' && (bestSide === 'over' ? overPassGrade : underPassGrade) !== 'skip'
+        ? ((bestOdds * bestProb - 1) / Math.max(0.05, bestOdds - 1)) * 0.25 * 100
+        : 0;
     const kellyFraction = roundTo(clamp(rawKelly, 0, 5.0), 2);
 
-    // Calibrated model confidence (combines probability edge + ensemble clarity)
-    const probEdge = Math.abs(overP - 0.5) * 2; // 0..1
-    const liveStability = match.status === 'live' ? 0.08 * alpha : 0.04;
-    const confidence = Math.round(clamp(54 + probEdge * 34 + liveStability * 100, 52, 94));
+    // Calibrated confidence combining probability clarity, telemetry reliability, and live convergence
+    const probEdge = Math.abs(overP - 0.5) * 2;
+    const reliabilityFactor = (dataReliability - 50) * 0.22;
+    const liveStability = match.status === 'live' ? 0.07 * alpha : 0.03;
+    const confidence = Math.round(
+      clamp(52 + probEdge * 32 + liveStability * 100 + reliabilityFactor, 48, 95)
+    );
 
     return {
       line,
       overProb: overProbPct,
       underProb: underProbPct,
+      marketFairOverProb,
+      marketFairUnderProb,
       overFairOdds,
       underFairOdds,
       overBookieOdds: bLine.overOdds,
@@ -516,38 +791,41 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
       kellyFraction,
       settledState: 'open',
       confidence,
+      overPassGrade,
+      underPassGrade,
     };
   });
 
-  // Select top recommendation with strong emphasis on Over (ТБ) markets
+  // High-Pass Risk-Adjusted Selection Algorithm (favors Класс A/B ТБ markets, avoids longshots & -EV bets)
   let topRecommendation: TopRecommendation | null = null;
   const openMarkets = markets.filter((m) => m.settledState === 'open');
   if (openMarkets.length > 0) {
     let bestScore = -Infinity;
-    const hasPlayableOver = openMarkets.some(
-      (m) => m.overProb >= 34 && m.overValueEdge >= -6
+
+    const gradeRankScore: Record<'A' | 'B' | 'C' | 'skip', number> = {
+      A: 24,
+      B: 14,
+      C: 4,
+      skip: -38,
+    };
+
+    const hasQualityOver = openMarkets.some(
+      (m) => m.overPassGrade === 'A' || m.overPassGrade === 'B' || m.overPassGrade === 'C'
     );
 
     for (const m of openMarkets) {
-      const candidates: Array<{
-        side: 'over' | 'under';
-        prob: number;
-        edge: number;
-        odds: number;
-        fair: number;
-        histWinRate: number;
-        potentialRoi: number;
-      }> = [
+      const candidates = [
         {
-          side: 'over',
+          side: 'over' as const,
           prob: m.overProb,
           edge: m.overValueEdge,
           odds: m.overBookieOdds,
           fair: m.overFairOdds,
           histWinRate: m.overHistoricalWinRate,
           potentialRoi: m.overPotentialRoi,
+          passGrade: m.overPassGrade,
         },
-        ...(!hasPlayableOver
+        ...(!hasQualityOver
           ? [
               {
                 side: 'under' as const,
@@ -557,20 +835,39 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
                 fair: m.underFairOdds,
                 histWinRate: m.underHistoricalWinRate,
                 potentialRoi: m.underPotentialRoi,
+                passGrade: m.underPassGrade,
               },
             ]
           : []),
       ];
 
       for (const c of candidates) {
-        const playabilityBonus = c.prob >= 55 ? 6 : c.prob >= 45 ? 2 : c.prob >= 35 ? -2 : -10;
-        const overPriorityBonus = c.side === 'over' ? 8 : -8;
-        const score = c.edge + playabilityBonus + overPriorityBonus;
+        const hitRateBonus =
+          c.prob >= 66
+            ? 24
+            : c.prob >= 60
+              ? 18
+              : c.prob >= 55
+                ? 11
+                : c.prob >= 50
+                  ? 2
+                  : -22;
+        const oddsPenalty = c.odds > 2.45 ? (c.odds - 2.45) * 16 : 0;
+        const overPriorityBonus = c.side === 'over' && c.passGrade !== 'skip' ? 7 : c.side === 'over' ? 2 : -4;
+
+        const score =
+          gradeRankScore[c.passGrade] +
+          c.edge * 0.85 +
+          c.potentialRoi * 0.4 +
+          hitRateBonus +
+          overPriorityBonus -
+          oddsPenalty;
 
         if (score > bestScore) {
           bestScore = score;
+          const isSkip = c.passGrade === 'skip';
           const kelly =
-            c.edge > 0
+            !isSkip && c.edge > 0
               ? roundTo(
                   clamp(
                     ((c.odds * (c.prob / 100) - 1) / Math.max(0.05, c.odds - 1)) * 0.25 * 100,
@@ -593,6 +890,8 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
             historicalSampleSize: m.historicalSampleSize,
             confidence: m.confidence,
             kellyFraction: kelly,
+            passGrade: c.passGrade,
+            isSkip,
           };
         }
       }
@@ -607,6 +906,9 @@ export function analyzeMatch(match: FootballMatch): MatchAnalysis {
     liveLambdaAway: remAway,
     expectedTotalGoals,
     dixonColesRho,
+    overdispersionAlpha,
+    dataReliability,
+    xgRegressionDelta,
     liveBlendAlpha: alpha,
     momentumIndex,
     goalDistribution,

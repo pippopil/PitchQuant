@@ -21,13 +21,19 @@ import {
   roundTo,
   simulateMatchTick,
 } from './ml/goalModel';
+import { resolveSignalOutcome } from './ml/signalStats';
 import {
   getAggregatedMatches,
   mergeExternalBookmakerEvents,
+  recheckSingleMatch,
   type ImportedFeedBundle,
 } from '../server/parsers/aggregator';
 import type { ParsedMatchEvent } from '../server/parsers/types';
 import { fetchFlashscoreMatchStats } from '../server/parsers/flashscore';
+import {
+  compareXgGapWithLeagueBaseline,
+  validateScoreVsStats,
+} from '../server/parsers/scoreValidator';
 import {
   DEFAULT_PREFERENCES,
   acknowledgeAlertInCloud,
@@ -65,6 +71,7 @@ import { DataSourcesView } from './components/DataSourcesView';
 import { CustomMatchModal } from './components/CustomMatchModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { XgGapBar } from './components/XgGapBar';
 
 type ActiveTab = 'matches' | 'signals' | 'picks' | 'sources' | 'model';
 type MatchFilter = 'all' | 'live' | 'prematch' | 'value';
@@ -89,9 +96,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('matches');
   const [matchFilter, setMatchFilter] = useState<MatchFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [matches, setMatches] = useState<FootballMatch[]>(INITIAL_MATCHES);
-  const [selectedMatchId, setSelectedMatchId] = useState<string>(INITIAL_MATCHES[0].id);
+  const [matches, setMatches] = useState<FootballMatch[]>([]);
+  const [selectedMatchId, setSelectedMatchId] = useState<string>('');
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [liveStreamActive, setLiveStreamActive] = useState<boolean>(true);
+  const [onlyCriticalXgGap, setOnlyCriticalXgGap] = useState<boolean>(false);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState<boolean>(false);
 
   const [prefs, setPrefs] = useState<Omit<UserPreferences, 'ownerId'>>(() => ({
@@ -119,6 +128,7 @@ export default function App() {
   const [fetchedAtIso, setFetchedAtIso] = useState<string | null>(null);
   const [isRefreshingParsers, setIsRefreshingParsers] = useState<boolean>(false);
   const [isRefreshingStats, setIsRefreshingStats] = useState<boolean>(false);
+  const [isRecheckingScore, setIsRecheckingScore] = useState<boolean>(false);
   const [importedFeeds, setImportedFeeds] = useState<ImportedFeedBundle>(() =>
     loadLocal<ImportedFeedBundle>(LS_IMPORTED_FEEDS_KEY, {})
   );
@@ -128,9 +138,10 @@ export default function App() {
 
   const alertedKeysRef = useRef<Set<string>>(new Set());
   const statsFetchedAtRef = useRef<Map<string, number>>(new Map());
+  const scoreRecheckKeysRef = useRef<Set<string>>(new Set());
   const importedFeedsRef = useRef<ImportedFeedBundle>(importedFeeds);
   const rawSnapshotRef = useRef<{ matches: FootballMatch[]; sources: SourceConnectorStatus[] }>({
-    matches: INITIAL_MATCHES,
+    matches: [],
     sources: [],
   });
 
@@ -166,6 +177,24 @@ export default function App() {
       localStorage.setItem(LS_ALERTS_KEY, JSON.stringify(alerts));
     }
   }, [alerts, user]);
+
+  // Persist resolved won/lost outcomes onto recorded signals so past stats survive feed rotation
+  useEffect(() => {
+    if (alerts.length === 0) return;
+    let changed = false;
+    const nextAlerts = alerts.map((a) => {
+      if (a.outcome === 'won' || a.outcome === 'lost') return a;
+      const resolved = resolveSignalOutcome(a, matches, savedPicks);
+      if (resolved === 'won' || resolved === 'lost') {
+        changed = true;
+        return { ...a, outcome: resolved };
+      }
+      return a;
+    });
+    if (changed) {
+      setAlerts(nextAlerts);
+    }
+  }, [alerts, matches, savedPicks]);
 
   useEffect(() => {
     localStorage.setItem(LS_OVER_FOCUS_KEY, JSON.stringify(onlyOverFocus));
@@ -246,7 +275,7 @@ export default function App() {
         if (m.status === 'finished') continue;
         const analysis = analyzeMatch(m);
         const top = analysis.topRecommendation;
-        if (!top) continue;
+        if (!top || top.isSkip) continue;
         if (onlyOverFocus && top.marketType !== 'over') continue;
         if (top.valueEdge >= threshold && top.probability >= minConf && top.potentialRoi >= minRoi) {
           const dedupeKey = `${m.id}_${top.label}`;
@@ -260,6 +289,7 @@ export default function App() {
             matchLabel: `${m.homeTeam.name} — ${m.awayTeam.name}`,
             marketLabel: top.label,
             valueEdge: top.valueEdge,
+            potentialRoi: top.potentialRoi,
             bookmakerOdds: top.bookmakerOdds,
             modelProbability: top.probability,
             acknowledged: false,
@@ -319,9 +349,10 @@ export default function App() {
             return [...customMatches, ...merged.matches];
           });
           setSelectedMatchId((prevId) => {
+            if (!prevId) return '';
             if (prevId.startsWith('custom-')) return prevId;
             const stillExists = merged.matches.some((m) => m.id === prevId);
-            return stillExists ? prevId : merged.matches[0].id;
+            return stillExists ? prevId : '';
           });
           void scanForValueSignals(
             merged.matches,
@@ -360,6 +391,7 @@ export default function App() {
         // Offline or network blocked; keep current matches
       } finally {
         setIsRefreshingParsers(false);
+        setIsInitialLoading(false);
       }
     },
     [prefs.valueThreshold, prefs.minConfidence, prefs.minRoiThreshold, scanForValueSignals]
@@ -501,15 +533,63 @@ export default function App() {
     []
   );
 
-  // Poll live parser feed every 35s and run lightweight live telemetry tick every 10s
+  const handleRecheckScore = useCallback(async (targetMatch: FootballMatch) => {
+    setIsRecheckingScore(true);
+    const isFileProtocol =
+      typeof window !== 'undefined' && window.location.protocol === 'file:';
+    const recheckKey = `${targetMatch.id}_${targetMatch.live.homeGoals}:${targetMatch.live.awayGoals}`;
+    scoreRecheckKeysRef.current.add(recheckKey);
+
+    try {
+      if (!isFileProtocol && !targetMatch.id.startsWith('custom-')) {
+        try {
+          const resp = await fetch('/api/matches/recheck', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ match: targetMatch }),
+          });
+          if (resp.ok) {
+            const payload = (await resp.json()) as { match?: FootballMatch };
+            if (payload.match) {
+              setMatches((prev) =>
+                prev.map((m) => (m.id === targetMatch.id ? payload.match! : m))
+              );
+              return;
+            }
+          }
+        } catch {
+          // Fall through to direct browser parser recheck
+        }
+      }
+
+      const verified = await recheckSingleMatch(targetMatch);
+      setMatches((prev) => prev.map((m) => (m.id === targetMatch.id ? verified : m)));
+    } catch {
+      // Preserve existing state if offline
+    } finally {
+      setIsRecheckingScore(false);
+    }
+  }, []);
+
+  // Poll real live parser feed every 20s; never inject synthetic goals/odds into real parsed matches
   useEffect(() => {
     if (!liveStreamActive) return;
     const pollTimer = window.setInterval(() => {
       void loadLiveParsers(false);
-    }, 35000);
+    }, 20000);
     const tickTimer = window.setInterval(() => {
       setMatches((prev) => {
-        const next = prev.map((m) => (m.status === 'live' ? simulateMatchTick(m).updated : m));
+        const hasSandbox = prev.some(
+          (m) =>
+            m.status === 'live' &&
+            (m.id.startsWith('custom-') || INITIAL_MATCHES.some((im) => im.id === m.id))
+        );
+        if (!hasSandbox) return prev;
+        const next = prev.map((m) => {
+          const isSandbox =
+            m.id.startsWith('custom-') || INITIAL_MATCHES.some((im) => im.id === m.id);
+          return isSandbox && m.status === 'live' ? simulateMatchTick(m).updated : m;
+        });
         void scanForValueSignals(
           next,
           prefs.valueThreshold,
@@ -612,7 +692,7 @@ export default function App() {
   };
 
   const handleTestPush = async () => {
-    const selected = matches.find((m) => m.id === selectedMatchId) ?? matches[0];
+    const selected = matches.find((m) => m.id === selectedMatchId) ?? matches[0] ?? INITIAL_MATCHES[0];
     const analysis = analysesByMatch.get(selected.id) ?? analyzeMatch(selected);
     const openOver = analysis.markets
       .filter((mk) => mk.settledState === 'open')
@@ -634,6 +714,11 @@ export default function App() {
         : top
           ? top.valueEdge
           : 6.2,
+      potentialRoi: useOverFallback
+        ? openOver.overPotentialRoi
+        : top
+          ? top.potentialRoi
+          : undefined,
       bookmakerOdds: useOverFallback
         ? openOver.overBookieOdds
         : top
@@ -762,6 +847,32 @@ export default function App() {
     setActiveTab('matches');
   };
 
+  const leagueXgGapByMatch = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof compareXgGapWithLeagueBaseline>>();
+    for (const m of matches) {
+      map.set(
+        m.id,
+        compareXgGapWithLeagueBaseline({
+          league: m.league,
+          status: m.status,
+          minute: m.live.minute,
+          homeGoals: m.live.homeGoals,
+          awayGoals: m.live.awayGoals,
+          homeXG: m.live.homeXG,
+          awayXG: m.live.awayXG,
+          scoreValidationStatus: m.scoreValidation?.status,
+        })
+      );
+    }
+    return map;
+  }, [matches]);
+
+  const criticalAnomalyCount = useMemo(
+    () =>
+      matches.filter((m) => leagueXgGapByMatch.get(m.id)?.isCriticallyAnomalous).length,
+    [matches, leagueXgGapByMatch]
+  );
+
   const filteredMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = matches.filter((m) => {
@@ -770,8 +881,11 @@ export default function App() {
       if (matchFilter === 'prematch' && m.status !== 'prematch') return false;
       if (matchFilter === 'value') {
         const top = analysis?.topRecommendation;
-        if (!top || top.valueEdge < prefs.valueThreshold) return false;
+        if (!top || top.isSkip || top.valueEdge < prefs.valueThreshold) return false;
         if (onlyOverFocus && top.marketType !== 'over') return false;
+      }
+      if (onlyCriticalXgGap && !leagueXgGapByMatch.get(m.id)?.isCriticallyAnomalous) {
+        return false;
       }
       if (!q) return true;
       return (
@@ -791,19 +905,33 @@ export default function App() {
 
       const getOverRank = (m: FootballMatch, ana?: MatchAnalysis) => {
         if (!ana) return -1000;
+        const top = ana.topRecommendation;
         const openOver = ana.markets
           .filter((mk) => mk.settledState === 'open')
-          .sort((x, y) => y.overValueEdge - x.overValueEdge)[0];
+          .sort((x, y) => {
+            const rankGrade = { A: 3, B: 2, C: 1, skip: 0 };
+            const diff = rankGrade[y.overPassGrade] - rankGrade[x.overPassGrade];
+            return diff !== 0 ? diff : y.overValueEdge - x.overValueEdge;
+          })[0];
         const overEdge = openOver ? openOver.overValueEdge : -50;
         const overProb = openOver ? openOver.overProb : 0;
-        const isOverTop = ana.topRecommendation?.marketType === 'over' ? 1 : 0;
-        const hasOverValue = overEdge >= prefs.valueThreshold ? 1 : 0;
-        const isLiveBonus = m.status === 'live' ? 18 : m.status === 'prematch' ? 4 : -500;
+        const gradeBonus =
+          top && !top.isSkip
+            ? top.passGrade === 'A'
+              ? 1200
+              : top.passGrade === 'B'
+                ? 700
+                : 250
+            : -300;
+        const isOverTop = top && !top.isSkip && top.marketType === 'over' ? 220 : 0;
+        const hasOverValue = overEdge >= prefs.valueThreshold && openOver?.overPassGrade !== 'skip' ? 400 : 0;
+        const isLiveBonus = m.status === 'live' ? 24 : m.status === 'prematch' ? 4 : -800;
         return (
-          hasOverValue * 1000 +
-          isOverTop * 250 +
-          overEdge * 6 +
-          overProb * 0.45 +
+          gradeBonus +
+          hasOverValue +
+          isOverTop +
+          overEdge * 5 +
+          overProb * 0.6 +
           isLiveBonus
         );
       };
@@ -814,8 +942,9 @@ export default function App() {
 
   const selectedMatch =
     matches.find((m) => m.id === selectedMatchId) ?? filteredMatches[0] ?? matches[0];
-  const selectedAnalysis =
-    analysesByMatch.get(selectedMatch.id) ?? analyzeMatch(selectedMatch);
+  const selectedAnalysis = selectedMatch
+    ? analysesByMatch.get(selectedMatch.id) ?? analyzeMatch(selectedMatch)
+    : undefined;
 
   // Auto-enrich selected live match from Flashscore stats endpoint (max once per 30s per match)
   useEffect(() => {
@@ -825,6 +954,38 @@ export default function App() {
     if (Date.now() - lastTs < 30_000) return;
     void handleRefreshFlashscoreStats(selectedMatch.id, fsId);
   }, [selectedMatch?.id, selectedMatch?.flashscoreId, selectedMatch?.status, handleRefreshFlashscoreStats]);
+
+  // Automatic forced recheck when client telemetry update exposes score-vs-xG impossibility
+  useEffect(() => {
+    if (!selectedMatch || selectedMatch.status !== 'live') return;
+    if (selectedMatch.id.startsWith('custom-')) return;
+    const validation = validateScoreVsStats({
+      status: selectedMatch.status,
+      minute: selectedMatch.live.minute,
+      homeGoals: selectedMatch.live.homeGoals,
+      awayGoals: selectedMatch.live.awayGoals,
+      homeXG: selectedMatch.live.homeXG,
+      awayXG: selectedMatch.live.awayXG,
+      homeShotsOnTarget: selectedMatch.live.homeShotsOnTarget,
+      awayShotsOnTarget: selectedMatch.live.awayShotsOnTarget,
+      hasRealXGStats: selectedMatch.scoreValidation?.checkedSources.some((s) =>
+        s.includes('Flashscore')
+      ),
+    });
+    if (!validation.isAnomalous) return;
+    const recheckKey = `${selectedMatch.id}_${selectedMatch.live.homeGoals}:${selectedMatch.live.awayGoals}`;
+    if (scoreRecheckKeysRef.current.has(recheckKey)) return;
+    if (
+      selectedMatch.scoreValidation?.recheckTriggered &&
+      selectedMatch.scoreValidation.status !== 'anomaly_flagged'
+    ) {
+      return;
+    }
+    void handleRecheckScore(selectedMatch);
+  }, [
+    selectedMatch,
+    handleRecheckScore,
+  ]);
 
   const unreadAlertsCount = filterAlertsByMinRoi(alerts, prefs.minRoiThreshold).filter(
     (a) => !a.acknowledged
@@ -1081,7 +1242,11 @@ export default function App() {
           >
             <div className="text-xs sm:text-sm text-slate-900 dark:text-slate-100 tabular-nums">
               <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                Обнаружен Value-сигнал +{bannerAlert.valueEdge.toFixed(1)}%:
+                Обнаружен Value-сигнал{' '}
+                {bannerAlert.valueEdge >= 0
+                  ? `+${bannerAlert.valueEdge.toFixed(1)}%`
+                  : `${bannerAlert.valueEdge.toFixed(1)}%`}
+                :
               </span>{' '}
               {bannerAlert.matchLabel} ·{' '}
               <strong className="font-mono">{bannerAlert.marketLabel}</strong> по КФ{' '}
@@ -1156,9 +1321,57 @@ export default function App() {
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                   />
                 </div>
+
+                {(criticalAnomalyCount > 0 || onlyCriticalXgGap) && (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyCriticalXgGap((v) => !v)}
+                    className={`w-full rounded-lg border px-3 py-1.5 text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      onlyCriticalXgGap
+                        ? 'border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : 'border-rose-500/30 bg-rose-500/5 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10'
+                    }`}
+                  >
+                    <span>Крит. отклонения xG-разрыва от нормы лиги</span>
+                    <span className="font-mono tabular-nums font-semibold">
+                      {onlyCriticalXgGap ? `Фильтр ВКЛ (${criticalAnomalyCount})` : `${criticalAnomalyCount} матч.`}
+                    </span>
+                  </button>
+                )}
               </div>
 
-              {filteredMatches.length === 0 ? (
+              {isInitialLoading && matches.length === 0 ? (
+                <div className="p-8 text-center">
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    Загрузка реальных матчей с Фонбет и Flashscore...
+                  </p>
+                </div>
+              ) : matches.length === 0 ? (
+                <div className="p-8 text-center space-y-3">
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    Не удалось получить линию в реальном времени (сеть или прокси).
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadLiveParsers(true)}
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                    >
+                      Повторить загрузку
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMatches(INITIAL_MATCHES);
+                        setSelectedMatchId(INITIAL_MATCHES[0].id);
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Загрузить демо-матчи
+                    </button>
+                  </div>
+                </div>
+              ) : filteredMatches.length === 0 ? (
                 <div className="p-8 text-center">
                   <p className="text-sm text-slate-600 dark:text-slate-300">
                     Матчи по выбранному фильтру не найдены.
@@ -1180,7 +1393,11 @@ export default function App() {
                     const analysis = analysesByMatch.get(m.id) ?? analyzeMatch(m);
                     const openOver = analysis.markets
                       .filter((mk) => mk.settledState === 'open')
-                      .sort((a, b) => b.overValueEdge - a.overValueEdge)[0];
+                      .sort((a, b) => {
+                        const rankGrade = { A: 3, B: 2, C: 1, skip: 0 };
+                        const diff = rankGrade[b.overPassGrade] - rankGrade[a.overPassGrade];
+                        return diff !== 0 ? diff : b.overValueEdge - a.overValueEdge;
+                      })[0];
                     const top = analysis.topRecommendation;
                     const displayTop =
                       onlyOverFocus && top?.marketType !== 'over' && openOver
@@ -1189,11 +1406,15 @@ export default function App() {
                             bookmakerOdds: openOver.overBookieOdds,
                             valueEdge: openOver.overValueEdge,
                             probability: openOver.overProb,
+                            passGrade: openOver.overPassGrade,
+                            isSkip: openOver.overPassGrade === 'skip',
                           }
                         : top;
                     const over25Market = analysis.markets.find((mk) => mk.line === 2.5);
-                    const isSelected = selectedMatch.id === m.id;
+                    const isSelected = selectedMatch?.id === m.id;
                     const isLive = m.status === 'live';
+                    const leagueXg = leagueXgGapByMatch.get(m.id);
+                    const isCriticalXg = Boolean(leagueXg?.isCriticallyAnomalous);
 
                     return (
                       <button
@@ -1201,22 +1422,29 @@ export default function App() {
                         type="button"
                         onClick={() => setSelectedMatchId(m.id)}
                         className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer block ${
-                          isSelected
-                            ? 'bg-sky-50/70 dark:bg-sky-950/30'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          isCriticalXg
+                            ? isSelected
+                              ? 'bg-rose-500/15 dark:bg-rose-950/50 ring-1 ring-inset ring-rose-500/55'
+                              : 'bg-rose-500/[0.06] dark:bg-rose-950/25 hover:bg-rose-500/10 dark:hover:bg-rose-950/40'
+                            : isSelected
+                              ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                           <span className="truncate">{m.league}</span>
                           <span
                             className={`font-mono tabular-nums font-medium shrink-0 ${
-                              isLive
+                              isCriticalXg
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : m.status === 'finished'
-                                  ? 'text-slate-400'
-                                  : 'text-slate-500 dark:text-slate-400'
+                                : isLive
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : m.status === 'finished'
+                                    ? 'text-slate-400'
+                                    : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
+                            {isCriticalXg ? 'Крит. xG · ' : ''}
                             {isLive
                               ? `Live ${m.live.minute}′`
                               : m.status === 'finished'
@@ -1248,25 +1476,56 @@ export default function App() {
                             {m.status !== 'prematch' && (
                               <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                                 {m.live.homeGoals}:{m.live.awayGoals}
+                                {m.scoreValidation?.status === 'anomaly_flagged' && (
+                                  <span
+                                    title={m.scoreValidation.reason}
+                                    className="ml-1.5 text-[10px] font-medium text-amber-500"
+                                  >
+                                    !xG
+                                  </span>
+                                )}
+                                {m.scoreValidation?.status === 'rechecked_corrected' && (
+                                  <span
+                                    title={m.scoreValidation.reason}
+                                    className="ml-1.5 text-[10px] font-medium text-emerald-500"
+                                  >
+                                    ✓
+                                  </span>
+                                )}
                               </p>
                             )}
                             {displayTop && (
                               <p
                                 className={`text-xs font-mono tabular-nums font-medium ${
-                                  displayTop.valueEdge >= prefs.valueThreshold
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-slate-600 dark:text-slate-300'
+                                  displayTop.isSkip
+                                    ? 'text-slate-400 dark:text-slate-500'
+                                    : displayTop.valueEdge >= prefs.valueThreshold
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-slate-600 dark:text-slate-300'
                                 }`}
                               >
-                                {displayTop.label} · {displayTop.bookmakerOdds.toFixed(2)} (
-                                {displayTop.valueEdge >= 0
-                                  ? `+${displayTop.valueEdge}%`
-                                  : `${displayTop.valueEdge}%`}
-                                )
+                                {displayTop.isSkip
+                                  ? `Пропуск · ${displayTop.label}`
+                                  : `Кл.${displayTop.passGrade} · ${displayTop.label} · ${displayTop.bookmakerOdds.toFixed(2)} (${
+                                      displayTop.valueEdge >= 0
+                                        ? `+${displayTop.valueEdge}%`
+                                        : `${displayTop.valueEdge}%`
+                                    })`}
                               </p>
                             )}
                           </div>
                         </div>
+
+                        <XgGapBar
+                          league={m.league}
+                          minute={m.live.minute}
+                          status={m.status}
+                          homeGoals={m.live.homeGoals}
+                          awayGoals={m.live.awayGoals}
+                          homeXG={m.live.homeXG}
+                          awayXG={m.live.awayXG}
+                          validationStatus={m.scoreValidation?.status}
+                        />
                       </button>
                     );
                   })}
@@ -1276,17 +1535,29 @@ export default function App() {
 
             {/* Right Column: Focal Anchor Analytical Detail */}
             <section aria-label="Детальный разбор матча">
-              <MatchDetailPanel
-                match={selectedMatch}
-                analysis={selectedAnalysis}
-                savedPicks={savedPicks}
-                onlyOverFocus={onlyOverFocus}
-                onSavePick={handleSavePick}
-                onSimulateTick={handleManualTick}
-                onSimulateGoal={handleSimulateGoal}
-                onRefreshStats={handleRefreshFlashscoreStats}
-                isRefreshingStats={isRefreshingStats}
-              />
+              {selectedMatch && selectedAnalysis ? (
+                <MatchDetailPanel
+                  match={selectedMatch}
+                  analysis={selectedAnalysis}
+                  savedPicks={savedPicks}
+                  onlyOverFocus={onlyOverFocus}
+                  onSavePick={handleSavePick}
+                  onSimulateTick={handleManualTick}
+                  onSimulateGoal={handleSimulateGoal}
+                  onRefreshStats={handleRefreshFlashscoreStats}
+                  isRefreshingStats={isRefreshingStats}
+                  onRecheckScore={handleRecheckScore}
+                  isRecheckingScore={isRecheckingScore}
+                />
+              ) : (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-8 text-center">
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    {isInitialLoading
+                      ? 'Синхронизация реальных матчей и тоталов...'
+                      : 'Выберите матч из списка или обновите источники данных.'}
+                  </p>
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -1294,6 +1565,8 @@ export default function App() {
         {activeTab === 'signals' && (
           <SignalsView
             alerts={alerts}
+            matches={matches}
+            savedPicks={savedPicks}
             prefs={prefs}
             permissionState={permissionState}
             onlyOverFocus={onlyOverFocus}

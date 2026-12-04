@@ -1,8 +1,10 @@
 import React from 'react';
-import { Bookmark, Check, FastForward, Plus, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Bookmark, Check, FastForward, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { FootballMatch, MarketSide, MatchAnalysis, SavedPick } from '../types/analytics';
 import { TrendVisualizer } from './TrendVisualizer';
 import { GoalDistributionChart } from './GoalDistributionChart';
+import { XgGapBar } from './XgGapBar';
+import { compareXgGapWithLeagueBaseline } from '../../server/parsers/scoreValidator';
 
 interface MatchDetailPanelProps {
   match: FootballMatch;
@@ -14,6 +16,8 @@ interface MatchDetailPanelProps {
   onSimulateGoal: (matchId: string, team: 'home' | 'away') => void;
   onRefreshStats?: (matchId: string, flashscoreId: string) => Promise<void>;
   isRefreshingStats?: boolean;
+  onRecheckScore?: (match: FootballMatch) => Promise<void>;
+  isRecheckingScore?: boolean;
 }
 
 export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
@@ -26,9 +30,21 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
   onSimulateGoal,
   onRefreshStats,
   isRefreshingStats = false,
+  onRecheckScore,
+  isRecheckingScore = false,
 }) => {
   const isLive = match.status === 'live';
   const top = analysis.topRecommendation;
+  const leagueXgComparison = compareXgGapWithLeagueBaseline({
+    league: match.league,
+    status: match.status,
+    minute: match.live.minute,
+    homeGoals: match.live.homeGoals,
+    awayGoals: match.live.awayGoals,
+    homeXG: match.live.homeXG,
+    awayXG: match.live.awayXG,
+    scoreValidationStatus: match.scoreValidation?.status,
+  });
 
   const isSaved = (side: MarketSide, line: number) =>
     savedPicks.some(
@@ -72,6 +88,21 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStats ? 'animate-spin' : ''}`} />
                   <span>{isRefreshingStats ? 'Обновление xG...' : 'Статистика Flashscore'}</span>
+                </button>
+              )}
+              {isLive && onRecheckScore && (
+                <button
+                  type="button"
+                  disabled={isRecheckingScore}
+                  onClick={() => void onRecheckScore(match)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap ${
+                    match.scoreValidation?.status === 'anomaly_flagged'
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <ShieldCheck className={`w-3.5 h-3.5 ${isRecheckingScore ? 'animate-pulse' : ''}`} />
+                  <span>{isRecheckingScore ? 'Сверка счёта...' : 'Перепроверить счёт'}</span>
                 </button>
               )}
               {isLive && (
@@ -133,17 +164,51 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {top?.marketType === 'over' ? 'Лучший сигнал ТБ' : 'Лучший сигнал ML'}
-            </p>
-            <p className="mt-0.5 text-lg font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              {top
-                ? `${top.label} (${top.valueEdge >= 0 ? `+${top.valueEdge}%` : `${top.valueEdge}%`})`
-                : 'Завершён'}
-            </p>
-            {top && (
-              <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
-                ROI: {top.potentialRoi >= 0 ? `+${top.potentialRoi}%` : `${top.potentialRoi}%`} · Ист. {Math.round(top.historicalWinRate)}%
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {top?.isSkip
+                  ? 'Статус отбора'
+                  : top?.marketType === 'over'
+                    ? 'Лучший сигнал ТБ'
+                    : 'Лучший сигнал ML'}
+              </p>
+              {top && !top.isSkip && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wide ${
+                    top.passGrade === 'A'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                      : top.passGrade === 'B'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  Класс {top.passGrade}
+                </span>
+              )}
+            </div>
+            {top ? (
+              top.isSkip ? (
+                <>
+                  <p className="mt-0.5 text-lg font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                    Пропуск · Нет +EV
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
+                    {top.label} ({top.valueEdge >= 0 ? `+${top.valueEdge}%` : `${top.valueEdge}%`}) · Вероятн. {top.probability.toFixed(0)}%
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="mt-0.5 text-lg font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {top.label} ({top.valueEdge >= 0 ? `+${top.valueEdge}%` : `${top.valueEdge}%`})
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
+                    ROI: {top.potentialRoi >= 0 ? `+${top.potentialRoi}%` : `${top.potentialRoi}%`} · Ист. {Math.round(top.historicalWinRate)}%
+                  </p>
+                </>
+              )
+            ) : (
+              <p className="mt-0.5 text-lg font-semibold font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                Завершён
               </p>
             )}
           </div>
@@ -164,6 +229,97 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
             <span>
               Владение: <strong className="text-slate-800 dark:text-slate-200">{match.live.possessionHome}% : {100 - match.live.possessionHome}%</strong>
             </span>
+            {match.scoreValidation && (
+              <span>
+                Сверка счёт/xG:{' '}
+                <strong
+                  className={
+                    match.scoreValidation.status === 'anomaly_flagged'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }
+                >
+                  {match.scoreValidation.status === 'anomaly_flagged'
+                    ? 'Аномалия'
+                    : match.scoreValidation.status === 'rechecked_corrected'
+                      ? 'Исправлен'
+                      : match.scoreValidation.status === 'rechecked_confirmed'
+                        ? 'Подтверждён'
+                        : 'Норма'}
+                </strong>
+              </span>
+            )}
+            <div className="w-full pt-1">
+              <XgGapBar
+                league={match.league}
+                minute={match.live.minute}
+                status={match.status}
+                homeGoals={match.live.homeGoals}
+                awayGoals={match.live.awayGoals}
+                homeXG={match.live.homeXG}
+                awayXG={match.live.awayXG}
+                validationStatus={match.scoreValidation?.status}
+                compact={false}
+              />
+            </div>
+          </div>
+        )}
+
+        {isLive && leagueXgComparison.isCriticallyAnomalous && match.scoreValidation?.status !== 'anomaly_flagged' && (
+          <div
+            role="status"
+            className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+              <p className="font-medium">
+                Критическое отклонение xG-разрыва от нормы лиги ({leagueXgComparison.leagueLabel}):{' '}
+                {leagueXgComparison.xgGap.gap > 0
+                  ? `+${leagueXgComparison.xgGap.gap.toFixed(2)}`
+                  : leagueXgComparison.xgGap.gap.toFixed(2)}{' '}
+                при историческом среднем{' '}
+                {leagueXgComparison.leagueMeanAtMinute > 0
+                  ? `+${leagueXgComparison.leagueMeanAtMinute.toFixed(2)}`
+                  : leagueXgComparison.leagueMeanAtMinute.toFixed(2)}{' '}
+                ({leagueXgComparison.zScore > 0
+                  ? `+${leagueXgComparison.zScore.toFixed(1)}`
+                  : leagueXgComparison.zScore.toFixed(1)}
+                σ). Рекомендуется перепроверка счёта.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Score-Stats Validation Audit Notice when Rechecked or Anomaly Flagged */}
+        {match.scoreValidation && match.scoreValidation.status !== 'verified' && (
+          <div
+            role="status"
+            className={`mt-3 rounded-lg border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              match.scoreValidation.status === 'anomaly_flagged'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                : match.scoreValidation.status === 'rechecked_corrected'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                  : 'border-sky-500/40 bg-sky-500/10 text-sky-800 dark:text-sky-200'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              {match.scoreValidation.status === 'anomaly_flagged' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
+              )}
+              <div>
+                <p className="font-medium">
+                  {match.scoreValidation.reason ??
+                    'Выполнена перепроверка счёта через альтернативные источники.'}
+                </p>
+                {match.scoreValidation.checkedSources.length > 0 && (
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Источники сверки: {match.scoreValidation.checkedSources.join(', ')}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -184,12 +340,26 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
       {/* Over/Under Lines Matrix */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Матрица тоталов (акцент на ТБ) и поиск Value
-          </h3>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Матрица тоталов (акцент на ТБ) и поиск Value
+            </h3>
+            <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+              Надёжность данных: {analysis.dataReliability}% · NB α={analysis.overdispersionAlpha.toFixed(2)} · Регрессия xG:{' '}
+              {analysis.xgRegressionDelta >= 0 ? `+${analysis.xgRegressionDelta.toFixed(2)}` : analysis.xgRegressionDelta.toFixed(2)}
+            </p>
+          </div>
           {top && (
-            <span className="text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              Келли (0.25): {top.kellyFraction}% от банка · Уверенность {top.confidence}%
+            <span
+              className={`text-xs font-mono tabular-nums ${
+                top.isSkip
+                  ? 'text-slate-500 dark:text-slate-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {top.isSkip
+                ? 'Келли: 0% · Порог прохода не выполнен'
+                : `Келли (0.25): ${top.kellyFraction}% от банка · Уверенность ${top.confidence}%`}
             </span>
           )}
         </div>
@@ -220,6 +390,7 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                 const alreadySaved = isSaved(recSide, m.line);
                 const hasOverValue = m.overValueEdge >= 3.5;
                 const hasUnderValue = m.underValueEdge >= 3.5;
+                const isRecommendedRow = Boolean(top && !top.isSkip && m.line === top.line);
 
                 return (
                   <tr
@@ -227,18 +398,42 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
                     className={`transition-colors ${
                       isSettled
                         ? 'opacity-50'
-                        : hasOverValue
-                          ? 'bg-emerald-500/[0.04] hover:bg-emerald-500/[0.08]'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        : isRecommendedRow
+                          ? 'bg-emerald-500/[0.08] hover:bg-emerald-500/[0.12]'
+                          : hasOverValue
+                            ? 'bg-emerald-500/[0.04] hover:bg-emerald-500/[0.08]'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
                   >
                     <td className="py-2.5 px-3.5 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                      {m.line.toFixed(1)}
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{m.line.toFixed(1)}</span>
+                        {!isSettled && m.overPassGrade !== 'skip' && (
+                          <span
+                            className={`rounded px-1 py-0.5 text-[10px] font-semibold leading-none ${
+                              m.overPassGrade === 'A'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : m.overPassGrade === 'B'
+                                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                            title={`Класс проходимости ТБ: ${m.overPassGrade}`}
+                          >
+                            {m.overPassGrade}
+                          </span>
+                        )}
+                      </span>
                     </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    <td
+                      className="py-2.5 px-2.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100"
+                      title={`Справедливый рынок БК (Power de-vig): ${m.marketFairOverProb.toFixed(1)}% · КФ спр. ${m.overFairOdds.toFixed(2)}`}
+                    >
                       {m.overProb.toFixed(1)}%
                     </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                    <td
+                      className="py-2.5 px-2.5 text-right font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200"
+                      title={`Справедливый КФ модели: ${m.overFairOdds.toFixed(2)}`}
+                    >
                       {m.overBookieOdds.toFixed(2)}
                     </td>
                     <td
@@ -350,8 +545,9 @@ export const MatchDetailPanel: React.FC<MatchDetailPanelProps> = ({
           </table>
         </div>
         <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800/70 text-[11px] text-slate-500 dark:text-slate-400">
-          Потенциальный ROI рассчитан на основе исторической калибровки модели (4 820 матчей),
-          фактической точности по корзине вероятностей и поправки на рынок ТБ/ТМ.
+          Вероятности рассчитаны ансамблем Gamma–Poisson (отрицательное биномиальное) + Диксон–Коулз с
+          Power De-Vigging и Logit-усадкой к линии БК; отбор по классам A/B/C/Skip отсекает минусовые
+          рынки и редкие длинные кэфы (&gt; 2.45).
         </div>
       </div>
 

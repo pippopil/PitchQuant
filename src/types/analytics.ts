@@ -69,6 +69,23 @@ export interface SourceConnectorStatus {
   note: string;
 }
 
+export type ScoreValidationStatus =
+  | 'verified'
+  | 'rechecked_confirmed'
+  | 'rechecked_corrected'
+  | 'anomaly_flagged'
+  | 'unverified';
+
+export interface ScoreValidationInfo {
+  status: ScoreValidationStatus;
+  pValue: number;
+  checkedSources: string[];
+  reason?: string;
+  originalScore?: string;
+  checkedAtIso: string;
+  recheckTriggered: boolean;
+}
+
 export interface FootballMatch {
   id: string;
   league: string;
@@ -83,12 +100,17 @@ export interface FootballMatch {
   flashscoreId?: string;
   dataOrigin?: string;
   bookmakerQuotes?: BookmakerOddsQuote[];
+  scoreValidation?: ScoreValidationInfo;
 }
+
+export type SignalPassGrade = 'A' | 'B' | 'C' | 'skip';
 
 export interface MarketPrediction {
   line: number;
   overProb: number; // 0..100
   underProb: number; // 0..100
+  marketFairOverProb: number; // 0..100 (power de-vigged bookmaker prob)
+  marketFairUnderProb: number; // 0..100
   overFairOdds: number;
   underFairOdds: number;
   overBookieOdds: number;
@@ -105,6 +127,8 @@ export interface MarketPrediction {
   kellyFraction: number; // % of bankroll
   settledState: 'open' | 'over_won';
   confidence: number; // 0..100
+  overPassGrade: SignalPassGrade;
+  underPassGrade: SignalPassGrade;
 }
 
 export interface GoalBucket {
@@ -126,6 +150,8 @@ export interface TopRecommendation {
   historicalSampleSize: number;
   confidence: number;
   kellyFraction: number;
+  passGrade: SignalPassGrade;
+  isSkip: boolean;
 }
 
 export interface FeatureImpact {
@@ -141,6 +167,9 @@ export interface MatchAnalysis {
   liveLambdaAway: number;
   expectedTotalGoals: number;
   dixonColesRho: number;
+  overdispersionAlpha: number;
+  dataReliability: number; // 0..100
+  xgRegressionDelta: number; // signed goals adjustment from xG vs actual finishing regression
   liveBlendAlpha: number;
   momentumIndex: number; // 0..100
   goalDistribution: GoalBucket[];
@@ -178,6 +207,8 @@ export interface SavedPick {
   createdAtIso: string;
 }
 
+export type SignalOutcome = 'won' | 'lost' | 'pending';
+
 export interface SignalAlert {
   id: string;
   ownerId: string;
@@ -185,6 +216,8 @@ export interface SignalAlert {
   matchLabel: string;
   marketLabel: string;
   valueEdge: number;
+  potentialRoi?: number;
+  outcome?: SignalOutcome;
   bookmakerOdds: number;
   modelProbability: number;
   acknowledged: boolean;

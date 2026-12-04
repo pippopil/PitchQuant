@@ -26,6 +26,7 @@ interface FonbetSport {
 interface FonbetEvent {
   id: number;
   level?: number;
+  kind?: number;
   sportId: number;
   team1?: string;
   team2?: string;
@@ -41,6 +42,9 @@ interface FonbetMisc {
   timerSeconds?: number;
   timerDirection?: number;
   timerUpdateTimestampMsec?: number;
+  fin?: boolean;
+  st1?: string;
+  comment?: string;
 }
 
 interface FonbetFactor {
@@ -94,6 +98,96 @@ function extractTotalLines(factors: FonbetFactor[]): ParsedTotalLine[] {
   return Array.from(lineMap.values()).sort((a, b) => a.line - b.line);
 }
 
+const EXCLUDED_LEAGUE_PATTERNS = [
+  'кибер',
+  'esports',
+  'esport',
+  'e-sports',
+  'efootball',
+  'e-football',
+  'fifa',
+  'fc 24',
+  'fc 25',
+  'fc 26',
+  'fc 27',
+  'fc24',
+  'fc25',
+  'fc26',
+  'fc27',
+  'h2h',
+  'volta',
+  'short football',
+  'лига про',
+  '2x3',
+  '2x4',
+  '2x5',
+  '2x6',
+  '2х3',
+  '2х4',
+  '2х5',
+  '2х6',
+  '3x3',
+  '4x4',
+  '5x5',
+  '6x6',
+  'вирт',
+  'virtual',
+  'simulated',
+  'srl',
+  'статист',
+  'углов',
+  'жёлт',
+  'желт',
+  'карточ',
+  'удары',
+  'фолы',
+  'офсайд',
+  'ауты',
+  'штанги',
+  'итоги',
+];
+
+function isRealFootballMatch(ev: FonbetEvent, league: string, misc?: FonbetMisc): boolean {
+  if (ev.kind !== undefined && ev.kind !== 1) return false;
+  if (!ev.team1 || !ev.team2) return false;
+  const leagueLower = league.toLowerCase();
+  if (EXCLUDED_LEAGUE_PATTERNS.some((kw) => leagueLower.includes(kw))) {
+    return false;
+  }
+
+  // Catch virtual/gamer-tag matchups like "Барселона (BlackStar98) - Атлетик Б (DaVa)"
+  const t1 = ev.team1.trim();
+  const t2 = ev.team2.trim();
+  const gamerTagRegex = /\([A-Za-z0-9_.-]{3,}\)$/;
+  const realTagRegex = /\((ж|жен|мол|res|u\d+|kor|jpn|aus|usa|arg|bra|chi|col|mex|uru|par|ecu|per|ven|bol)\)$/i;
+  if (
+    gamerTagRegex.test(t1) &&
+    gamerTagRegex.test(t2) &&
+    !realTagRegex.test(t1) &&
+    !realTagRegex.test(t2)
+  ) {
+    return false;
+  }
+
+  // Exclude statistical sub-markets if team1 has stat terms
+  const teamsLower = `${t1} ${t2}`.toLowerCase();
+  if (
+    teamsLower.includes('угловые') ||
+    teamsLower.includes('удары в створ') ||
+    teamsLower.includes('жёлтые карточки') ||
+    teamsLower.includes('желтые карточки') ||
+    teamsLower.includes('офсайды')
+  ) {
+    return false;
+  }
+
+  // Exclude already finished events with explicit fin flag
+  const rawMisc = misc as (FonbetMisc & { fin?: boolean; st1?: string; comment?: string }) | undefined;
+  if (rawMisc?.fin === true) return false;
+
+  return true;
+}
+
 /**
  * Parses Fonbet events/list JSON response into normalized football events with Total odds.
  */
@@ -106,9 +200,9 @@ export function parseFonbetPayload(data: FonbetRawPayload): ParsedMatchEvent[] {
     }
   }
 
-  const miscMap = new Map<number, FonbetMisc>();
+  const miscMap = new Map<number, FonbetMisc & { fin?: boolean; st1?: string; comment?: string }>();
   for (const m of data.eventMiscs ?? []) {
-    miscMap.set(m.id, m);
+    miscMap.set(m.id, m as FonbetMisc & { fin?: boolean; st1?: string; comment?: string });
   }
 
   const factorMap = new Map<number, FonbetFactor[]>();
@@ -122,47 +216,51 @@ export function parseFonbetPayload(data: FonbetRawPayload): ParsedMatchEvent[] {
     if (ev.level !== 1) continue;
     const league = leagueNames.get(ev.sportId);
     if (!league) continue;
-    if (!ev.team1 || !ev.team2) continue;
 
-    // Exclude cyber/esports or virtual leagues from football statistical modeling
-    const leagueLower = league.toLowerCase();
-    if (
-      leagueLower.includes('кибер') ||
-      leagueLower.includes('esports') ||
-      leagueLower.includes('fifa') ||
-      leagueLower.includes('fc 24') ||
-      leagueLower.includes('fc 25')
-    ) {
-      continue;
-    }
+    const misc = miscMap.get(ev.id);
+    if (!isRealFootballMatch(ev, league, misc)) continue;
 
     const factors = factorMap.get(ev.id) ?? [];
     const totals = extractTotalLines(factors);
     if (totals.length === 0) continue;
 
-    const misc = miscMap.get(ev.id);
-    const isLive = ev.place === 'live';
+    const commentLower = (misc?.comment ?? '').toLowerCase();
+    const isNotStarted =
+      misc?.st1 === 'notStarted' ||
+      commentLower.includes('не начался');
+    const isFinished =
+      misc?.fin === true ||
+      commentLower.includes('итог') ||
+      commentLower.includes('завершен');
+
+    const status: 'live' | 'prematch' | 'finished' = isFinished
+      ? 'finished'
+      : ev.place === 'live' && !isNotStarted
+        ? 'live'
+        : 'prematch';
 
     let minute = 0;
-    if (isLive && misc) {
+    if (status === 'live' && misc) {
       const baseSec = misc.timerSeconds ?? 0;
       let extraSec = 0;
       if (misc.timerDirection === 1 && misc.timerUpdateTimestampMsec) {
         extraSec = Math.max(0, Math.floor((Date.now() - misc.timerUpdateTimestampMsec) / 1000));
       }
-      minute = Math.max(1, Math.min(90, Math.floor((baseSec + extraSec) / 60)));
+      minute = Math.max(1, Math.min(95, Math.floor((baseSec + extraSec) / 60)));
+    } else if (status === 'finished') {
+      minute = 90;
     }
 
     parsed.push({
       source: 'fonbet',
       externalId: String(ev.id),
       league,
-      homeName: ev.team1.trim(),
-      awayName: ev.team2.trim(),
-      status: isLive ? 'live' : 'prematch',
+      homeName: ev.team1!.trim(),
+      awayName: ev.team2!.trim(),
+      status,
       minute,
-      homeGoals: misc?.score1 ?? 0,
-      awayGoals: misc?.score2 ?? 0,
+      homeGoals: status === 'prematch' ? 0 : Math.max(0, Number(misc?.score1 ?? 0) || 0),
+      awayGoals: status === 'prematch' ? 0 : Math.max(0, Number(misc?.score2 ?? 0) || 0),
       startTimeEpochSec: ev.startTime ?? 0,
       totals,
     });
@@ -171,10 +269,15 @@ export function parseFonbetPayload(data: FonbetRawPayload): ParsedMatchEvent[] {
   return parsed;
 }
 
-export async function fetchFonbetEvents(): Promise<ParserFetchResult> {
+export async function fetchFonbetEvents(
+  options?: { bypassCache?: boolean }
+): Promise<ParserFetchResult> {
   const envUrl =
     typeof process !== 'undefined' && process.env ? process.env.FONBET_FEED_URL : undefined;
-  const url = envUrl || DEFAULT_FONBET_URL;
+  const baseUrl = envUrl || DEFAULT_FONBET_URL;
+  const url = options?.bypassCache
+    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`
+    : baseUrl;
   const start = Date.now();
   const host = new URL(url).host;
   const isBrowser = typeof window !== 'undefined';
@@ -191,6 +294,7 @@ export async function fetchFonbetEvents(): Promise<ParserFetchResult> {
     const resp = await fetch(url, {
       headers,
       signal: ctrl.signal,
+      cache: options?.bypassCache ? 'no-store' : 'default',
     });
     clearTimeout(timer);
 

@@ -2,8 +2,9 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { getAggregatedMatches } from './server/parsers/aggregator.ts';
+import { getAggregatedMatches, recheckSingleMatch } from './server/parsers/aggregator.ts';
 import { fetchFlashscoreMatchStats } from './server/parsers/flashscore.ts';
+import type { FootballMatch } from './src/types/analytics.ts';
 
 dotenv.config();
 
@@ -64,6 +65,28 @@ async function startServer() {
       return;
     }
     res.json({ flashscoreId: rawId, stats });
+  });
+
+  app.post('/api/matches/recheck', async (req, res) => {
+    try {
+      const candidate = (req.body as { match?: FootballMatch } | undefined)?.match;
+      if (
+        !candidate ||
+        typeof candidate.id !== 'string' ||
+        !candidate.homeTeam?.name ||
+        !candidate.awayTeam?.name ||
+        !candidate.live
+      ) {
+        res.status(400).json({ error: 'Некорректные данные матча для перепроверки' });
+        return;
+      }
+      const updated = await recheckSingleMatch(candidate);
+      res.json({ match: updated });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Не удалось выполнить перепроверку счёта',
+      });
+    }
   });
 
   if (!isProduction) {

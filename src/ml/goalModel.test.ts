@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeMatch,
+  classifyPassGrade,
   computeMarketHistoricalRoi,
   computePrematchLambdas,
+  computeShotQualityAndRegression,
   computeSignalHistoricalRoi,
+  devigPowerOdds,
   dixonColesTau,
   filterAlertsByMinRoi,
+  logitPoolProbabilities,
+  negBinomialPMF,
   parseMarketLabel,
   poissonPMF,
   simulateMatchTick,
@@ -198,5 +203,142 @@ test('parseMarketLabel, computeSignalHistoricalRoi, and filterAlertsByMinRoi fil
   const filtered = filterAlertsByMinRoi([highRoiSignal, lowRoiSignal], 10);
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].id, 'a1');
+
+  const explicitOverride = filterAlertsByMinRoi(
+    [
+      { ...highRoiSignal, id: 'a1-override', potentialRoi: 4.2 },
+      { ...lowRoiSignal, id: 'a2-override', potentialRoi: 12.5 },
+    ],
+    10
+  );
+  assert.equal(explicitOverride.length, 1);
+  assert.equal(explicitOverride[0].id, 'a2-override');
 });
+
+test('devigPowerOdds strips bookmaker margin cleanly so fair probabilities sum to 1', () => {
+  const res = devigPowerOdds(1.88, 1.98);
+  assert.ok(Math.abs(res.fairOverProb + res.fairUnderProb - 1) < 1e-6);
+  assert.ok(res.marginPct > 3 && res.marginPct < 5);
+  assert.ok(res.fairOverProb > res.fairUnderProb);
+});
+
+test('negBinomialPMF models overdispersion with heavier zero/tail probabilities than Poisson', () => {
+  let sumNb = 0;
+  for (let k = 0; k <= 8; k++) {
+    sumNb += negBinomialPMF(k, 1.45, 0.16);
+  }
+  assert.ok(sumNb > 0.996 && sumNb <= 1.0001);
+  assert.ok(negBinomialPMF(0, 1.45, 0.18) > poissonPMF(0, 1.45));
+});
+
+test('logitPoolProbabilities blends statistical probability with market prior monotonically', () => {
+  const pooled = logitPoolProbabilities(0.7, 0.55, 0.5);
+  assert.ok(pooled > 0.55 && pooled < 0.7);
+  assert.ok(logitPoolProbabilities(0.7, 0.55, 0.75) > pooled);
+});
+
+test('computeShotQualityAndRegression adjusts for shot quality and finishing luck mean-reversion', () => {
+  const luckyFinishMatch: FootballMatch = {
+    ...samplePrematch,
+    status: 'live',
+    live: {
+      ...samplePrematch.live,
+      minute: 55,
+      homeGoals: 3,
+      awayGoals: 1,
+      homeXG: 0.75,
+      awayXG: 0.35,
+      homeShotsOnTarget: 4,
+      awayShotsOnTarget: 2,
+      homeCorners: 3,
+      awayCorners: 1,
+    },
+  };
+  const lucky = computeShotQualityAndRegression(luckyFinishMatch);
+  assert.ok(lucky.regressionDeltaGoals < 0);
+
+  const unluckyHighXG: FootballMatch = {
+    ...samplePrematch,
+    status: 'live',
+    live: {
+      ...samplePrematch.live,
+      minute: 55,
+      homeGoals: 0,
+      awayGoals: 0,
+      homeXG: 1.9,
+      awayXG: 1.2,
+      homeShotsOnTarget: 7,
+      awayShotsOnTarget: 4,
+      homeCorners: 9,
+      awayCorners: 5,
+    },
+  };
+  const unlucky = computeShotQualityAndRegression(unluckyHighXG);
+  assert.ok(unlucky.regressionDeltaGoals > 0);
+  assert.ok(unlucky.shotQualityMult > 1.0);
+  assert.ok(unlucky.pressureMult > 1.0);
+});
+
+test('classifyPassGrade and analyzeMatch reject negative-EV picks and avoid low-prob longshots', () => {
+  assert.equal(
+    classifyPassGrade({
+      probPct: 64,
+      valueEdge: 5.5,
+      potentialRoi: 6.2,
+      odds: 1.82,
+      dataReliability: 78,
+    }),
+    'A'
+  );
+  assert.equal(
+    classifyPassGrade({
+      probPct: 35,
+      valueEdge: 9.0,
+      potentialRoi: 8.5,
+      odds: 3.1,
+      dataReliability: 80,
+    }),
+    'skip'
+  );
+
+  const highScoreWithLongshot: FootballMatch = {
+    ...samplePrematch,
+    status: 'live',
+    live: {
+      ...samplePrematch.live,
+      minute: 52,
+      homeGoals: 1,
+      awayGoals: 1,
+      homeXG: 1.45,
+      awayXG: 1.28,
+      homeShotsOnTarget: 6,
+      awayShotsOnTarget: 5,
+      homeCorners: 6,
+      awayCorners: 5,
+    },
+    bookmakerLines: [
+      { line: 2.5, overOdds: 1.56, underOdds: 2.45 },
+      { line: 4.5, overOdds: 4.6, underOdds: 1.2 },
+    ],
+  };
+  const longshotCheck = analyzeMatch(highScoreWithLongshot);
+  assert.ok(longshotCheck.topRecommendation !== null);
+  assert.equal(longshotCheck.topRecommendation?.line, 2.5);
+  assert.equal(longshotCheck.topRecommendation?.isSkip, false);
+
+  const negativeEvMatch: FootballMatch = {
+    ...samplePrematch,
+    bookmakerLines: [
+      { line: 1.5, overOdds: 1.12, underOdds: 4.9 },
+      { line: 2.5, overOdds: 1.55, underOdds: 2.05 },
+      { line: 3.5, overOdds: 2.45, underOdds: 1.38 },
+    ],
+  };
+  const skipCheck = analyzeMatch(negativeEvMatch);
+  assert.ok(skipCheck.topRecommendation !== null);
+  assert.equal(skipCheck.topRecommendation?.isSkip, true);
+  assert.equal(skipCheck.topRecommendation?.passGrade, 'skip');
+  assert.equal(skipCheck.topRecommendation?.kellyFraction, 0);
+});
+
 

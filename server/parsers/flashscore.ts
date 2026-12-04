@@ -3,6 +3,10 @@ import type {
   ParsedMatchEvent,
   ParserFetchResult,
 } from './types.ts';
+import {
+  parseFlashscoreSummaryScore,
+  type FlashscoreSummaryScore,
+} from './scoreValidator.ts';
 
 const DEFAULT_FLASHSCORE_URL = 'https://global.flashscore.ninja/2/x/feed/f_1_0_3_ru_1';
 const FSIGN_HEADER = 'SW9D1eZo';
@@ -40,6 +44,16 @@ export function parseFlashscoreFeed(rawFeed: string): ParsedMatchEvent[] {
       continue;
     }
 
+    const leagueLower = currentLeague.toLowerCase();
+    if (
+      leagueLower.includes('esports') ||
+      leagueLower.includes('simulated') ||
+      leagueLower.includes('srl') ||
+      leagueLower.includes('virtual')
+    ) {
+      continue;
+    }
+
     const matchId = kv['AA'];
     const homeName = kv['AE'];
     const awayName = kv['AF'];
@@ -50,22 +64,29 @@ export function parseFlashscoreFeed(rawFeed: string): ParsedMatchEvent[] {
     const status: 'live' | 'prematch' | 'finished' =
       ab === '2' ? 'live' : ab === '3' ? 'finished' : 'prematch';
 
-    const homeGoals = Number.parseInt(kv['AG'] ?? '0', 10) || 0;
-    const awayGoals = Number.parseInt(kv['AH'] ?? '0', 10) || 0;
+    const homeGoals = status === 'prematch' ? 0 : Math.max(0, Number.parseInt(kv['AG'] ?? '0', 10) || 0);
+    const awayGoals = status === 'prematch' ? 0 : Math.max(0, Number.parseInt(kv['AH'] ?? '0', 10) || 0);
     const startEpoch = Number.parseInt(kv['AD'] ?? '0', 10) || 0;
 
-    // Estimate elapsed minute from period timestamp AO if live
+    // Estimate elapsed minute accurately using period code AC and period start timestamp AO
+    // AC='12': 1st half, AC='38': Half-Time break (45'), AC='13': 2nd half, AC='46'/'40'/'41'/'42': ET/Pen
     let minute = 0;
     if (status === 'live') {
-      const ao = Number.parseInt(kv['AO'] ?? '0', 10);
-      if (ao > 1000000000) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const diffMin = Math.max(1, Math.min(90, Math.round((nowSec - ao) / 60)));
-        // AC === '13' or '38' often indicates 2nd half in Flashscore feeds
-        const isSecondHalf = kv['AC'] === '13' || kv['AC'] === '38' || kv['BX'] === '2';
-        minute = isSecondHalf ? Math.min(90, 45 + diffMin) : Math.min(45, diffMin);
-      } else {
+      const ac = kv['AC'] ?? '';
+      if (ac === '38') {
         minute = 45;
+      } else if (ac === '46' || ac === '40' || ac === '41' || ac === '42') {
+        minute = 90;
+      } else {
+        const ao = Number.parseInt(kv['AO'] ?? '0', 10);
+        if (ao > 1000000000) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const diffMin = Math.max(1, Math.min(50, Math.round((nowSec - ao) / 60)));
+          const isSecondHalf = ac === '13' || kv['BX'] === '2';
+          minute = isSecondHalf ? Math.min(90, 45 + diffMin) : Math.min(45, diffMin);
+        } else {
+          minute = ac === '13' ? 46 : 1;
+        }
       }
     } else if (status === 'finished') {
       minute = 90;
@@ -134,10 +155,15 @@ export function parseFlashscoreStats(rawStats: string): ParsedLiveStats {
   return stats;
 }
 
-export async function fetchFlashscoreFeed(): Promise<ParserFetchResult> {
+export async function fetchFlashscoreFeed(
+  options?: { bypassCache?: boolean }
+): Promise<ParserFetchResult> {
   const envUrl =
     typeof process !== 'undefined' && process.env ? process.env.FLASHSCORE_FEED_URL : undefined;
-  const url = envUrl || DEFAULT_FLASHSCORE_URL;
+  const baseUrl = envUrl || DEFAULT_FLASHSCORE_URL;
+  const url = options?.bypassCache
+    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`
+    : baseUrl;
   const start = Date.now();
   const host = new URL(url).host;
   const isBrowser = typeof window !== 'undefined';
@@ -155,6 +181,7 @@ export async function fetchFlashscoreFeed(): Promise<ParserFetchResult> {
     const resp = await fetch(url, {
       headers,
       signal: ctrl.signal,
+      cache: options?.bypassCache ? 'no-store' : 'default',
     });
     clearTimeout(timer);
 
@@ -216,9 +243,13 @@ export async function fetchFlashscoreFeed(): Promise<ParserFetchResult> {
 
 const VALID_FS_ID = /^[a-zA-Z0-9]{4,16}$/;
 
-export async function fetchFlashscoreMatchStats(matchId: string): Promise<ParsedLiveStats | null> {
+export async function fetchFlashscoreMatchStats(
+  matchId: string,
+  options?: { bypassCache?: boolean }
+): Promise<ParsedLiveStats | null> {
   if (!VALID_FS_ID.test(matchId)) return null;
-  const statsUrl = `https://global.flashscore.ninja/2/x/feed/df_st_1_${matchId}`;
+  const baseUrl = `https://global.flashscore.ninja/2/x/feed/df_st_1_${matchId}`;
+  const statsUrl = options?.bypassCache ? `${baseUrl}?_t=${Date.now()}` : baseUrl;
   const isBrowser = typeof window !== 'undefined';
 
   try {
@@ -233,11 +264,44 @@ export async function fetchFlashscoreMatchStats(matchId: string): Promise<Parsed
     const resp = await fetch(statsUrl, {
       headers,
       signal: ctrl.signal,
+      cache: options?.bypassCache ? 'no-store' : 'default',
     });
     clearTimeout(timer);
     if (!resp.ok) return null;
     const text = await resp.text();
     return parseFlashscoreStats(text);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchFlashscoreMatchSummary(
+  matchId: string,
+  options?: { bypassCache?: boolean }
+): Promise<FlashscoreSummaryScore | null> {
+  if (!VALID_FS_ID.test(matchId)) return null;
+  const baseUrl = `https://global.flashscore.ninja/2/x/feed/df_sui_1_${matchId}`;
+  const summaryUrl = options?.bypassCache ? `${baseUrl}?_t=${Date.now()}` : baseUrl;
+  const isBrowser = typeof window !== 'undefined';
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const headers: Record<string, string> = {
+      'x-fsign': FSIGN_HEADER,
+    };
+    if (!isBrowser) {
+      headers['User-Agent'] = 'Mozilla/5.0';
+    }
+    const resp = await fetch(summaryUrl, {
+      headers,
+      signal: ctrl.signal,
+      cache: options?.bypassCache ? 'no-store' : 'default',
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const text = await resp.text();
+    return parseFlashscoreSummaryScore(text);
   } catch {
     return null;
   }

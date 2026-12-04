@@ -20,9 +20,9 @@ export const ModelBacktestView: React.FC<ModelBacktestViewProps> = ({
           Архитектура ML-прогнозирования и калибровка вероятностей
         </h2>
         <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-3xl leading-relaxed">
-          Расчёт вероятностей тотала голов строится на ансамбле из модели Диксона–Коулза,
-          лог-линейной регрессии по ожидаемым голам (xG, Big Chances, PPDA) и байесовского
-          обновления в реальном времени с учётом счёта, красных карточек и темпа ударов.
+          Вероятностная модель сочетает отрицательное биномиальное распределение (Gamma–Poisson) с
+          поправкой Диксона–Коулза, степенное снятие маржи (Power De-Vigging), байесовский
+          Logit-ансамбль с линией букмекера и отбор сигналов по классу проходимости (A / B / C / Пропуск).
         </p>
 
         <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -159,34 +159,34 @@ export const ModelBacktestView: React.FC<ModelBacktestViewProps> = ({
         {/* Formula pipeline explanation */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Этапы расчёта в реальном времени
+            Этапы расчёта и отбора в реальном времени
           </h3>
           <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
             <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
               <p className="font-medium text-slate-900 dark:text-slate-100">
-                1. Прематч-приор (λ_home, λ_away)
+                1. Gamma–Poisson (NB α) + Диксон–Коулз
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Объединяет xG атаки и допущенного xGA соперника, качество моментов (Big Chances),
-                интенсивность прессинга PPDA и фактор домашнего поля.
+                Отрицательное биномиальное распределение учитывает сверхдисперсию голов и
+                калибрует хвосты (4+ гола), устраняя завышение редких тоталов.
               </p>
             </div>
             <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
               <p className="font-medium text-slate-900 dark:text-slate-100">
-                2. Экспоненциальное Live-смешивание α(t)
+                2. Power De-Vigging + байесовский Logit-ансамбль
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                По мере хода матча вес α(t) = 1 − exp(−t / 34) плавно переносит оценку с
-                предматчевой статистики на текущий темп xG, удары в створ и опасные атаки.
+                Решает (1/КФ_ТБ)^k + (1/КФ_ТМ)^k = 1 для снятия маржи БК и смешивает лог-шансы
+                модели с рынком пропорционально индексу надёжности телеметрии.
               </p>
             </div>
             <div>
               <p className="font-medium text-slate-900 dark:text-slate-100">
-                3. Детектор Value Edge и критерий Келли
+                3. Регрессия xG, качество ударов и классы A/B/C/Skip
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Выявляет недооценённые линии ТБ/ТМ по формуле EV = (КФ_БК × P_модели) − 1 и
-                рассчитывает безопасную долю банка (0.25 Kelly).
+                Корректирует остаточный xG через (xG/SoT), темп угловых и возврат реализации к
+                среднему; отбор штрафует кэфы &gt; 2.45 и блокирует минусовые ставки (Пропуск).
               </p>
             </div>
           </div>
